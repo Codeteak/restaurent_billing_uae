@@ -55,7 +55,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     getCurrentUser().then(setUser);
-  }, [pathname]);
+  }, []);
 
   const filtered = nav.filter((n) => (user ? n.roles.includes(user.role) : false));
   const isPos = pathname === "/pos" || pathname.startsWith("/pos/");
@@ -88,6 +88,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md px-3 h-11 text-sm font-medium transition-colors",
                     active
@@ -255,6 +256,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch
                 className={cn(
                   "flex flex-col items-center justify-center gap-0.5 h-14 text-[10px] font-medium",
                   active ? "text-emerald-700" : "text-muted-foreground"

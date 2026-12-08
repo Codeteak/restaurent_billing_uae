@@ -1,14 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import {
   bulkUpsertProductsAction,
-  listProductsAction,
   previewBulkProductsAction,
+  quickPatchProductAction,
   upsertProductAction,
 } from "@/app/actions/products";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
-import { applyProductsToLocalCache, forceFullCatalogSync } from "@/lib/catalog/memory";
+import {
+  applyProductsToLocalCache,
+  filterAdminCatalog,
+  forceFullCatalogSync,
+  loadAdminCatalogFromDexie,
+  syncCatalogFromServer,
+} from "@/lib/catalog/memory";
 import { previewUnitPrice } from "@/lib/tax/vat";
 import type { PosProduct, ShopSettingsDTO } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
@@ -23,9 +29,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
+
+const PAGE_SIZE = 50;
 
 const emptyForm = (settings?: ShopSettingsDTO | null) => ({
   sku: "",
@@ -41,10 +48,13 @@ const emptyForm = (settings?: ShopSettingsDTO | null) => ({
 
 export function ProductsClient() {
   const { settings } = useShopSettings();
-  const [products, setProducts] = useState<PosProduct[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [allProducts, setAllProducts] = useState<PosProduct[]>([]);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
+  const [activeFilter, setActiveFilter] = useState<"all" | "active" | "inactive">("all");
+  const [page, setPage] = useState(1);
+  const [hydrated, setHydrated] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [form, setForm] = useState(emptyForm());
@@ -55,49 +65,138 @@ export function ProductsClient() {
   } | null>(null);
   const [pendingRows, setPendingRows] = useState<unknown[]>([]);
   const [pending, start] = useTransition();
-  const reqSeq = useRef(0);
+  const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
+
+  const refreshFromDexie = useCallback(async () => {
+    const list = await loadAdminCatalogFromDexie();
+    setAllProducts(list);
+    setHydrated(true);
+  }, []);
 
   useEffect(() => {
     if (settings) setForm((f) => ({ ...f, taxRate: f.taxRate || settings.defaultTaxRate }));
   }, [settings]);
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQ(q.trim()), 300);
+    const t = setTimeout(() => setDebouncedQ(q.trim()), 150);
     return () => clearTimeout(t);
   }, [q]);
 
-  const load = useCallback(
-    (opts?: { reset?: boolean; cursor?: string | null }) => {
-      const seq = ++reqSeq.current;
-      const reset = !!opts?.reset;
-      start(async () => {
-        try {
-          const res = await listProductsAction({
-            includeInactive: true,
-            q: debouncedQ || undefined,
-            cursor: reset ? null : opts?.cursor,
-            limit: 50,
-          });
-          if (seq !== reqSeq.current) return;
-          setProducts((prev) =>
-            reset || !opts?.cursor ? res.products : [...prev, ...res.products]
-          );
-          setNextCursor(res.nextCursor);
-        } catch {
-          if (seq === reqSeq.current) toast.error("Load failed");
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedQ, activeFilter]);
+
+  // Instant IndexedDB hydrate → background delta sync (no search roundtrips)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await refreshFromDexie();
+      if (cancelled) return;
+      setSyncing(true);
+      try {
+        await syncCatalogFromServer();
+        if (!cancelled) await refreshFromDexie();
+      } catch {
+        if (!cancelled && !(await loadAdminCatalogFromDexie()).length) {
+          toast.error("Catalog sync failed");
         }
-      });
-    },
-    [debouncedQ, start]
+      } finally {
+        if (!cancelled) setSyncing(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshFromDexie]);
+
+  const filtered = useMemo(
+    () =>
+      filterAdminCatalog(allProducts, {
+        q: debouncedQ,
+        activeOnly:
+          activeFilter === "all" ? null : activeFilter === "active" ? true : false,
+      }),
+    [allProducts, debouncedQ, activeFilter]
   );
 
-  useEffect(() => {
-    load({ reset: true });
-  }, [load]);
-
-  const reload = () => load({ reset: true });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage]
+  );
 
   const live = previewUnitPrice(form.price, form.taxRate, form.taxInclusive);
+
+  const patchLocal = (product: PosProduct) => {
+    setAllProducts((prev) => {
+      const next = prev.slice();
+      const i = next.findIndex((p) => p.id === product.id);
+      if (i >= 0) next[i] = product;
+      else next.push(product);
+      return next.sort((a, b) => {
+        const c = a.category.localeCompare(b.category);
+        return c !== 0 ? c : a.name.localeCompare(b.name);
+      });
+    });
+  };
+
+  const toggleActive = (p: PosProduct) => {
+    const nextActive = !p.isActive;
+    const optimistic = { ...p, isActive: nextActive };
+    patchLocal(optimistic);
+    start(async () => {
+      const res = await quickPatchProductAction({ id: p.id, isActive: nextActive });
+      if (!res.ok) {
+        patchLocal(p);
+        toast.error(res.error);
+        return;
+      }
+      await applyProductsToLocalCache([res.product]);
+      patchLocal(res.product);
+    });
+  };
+
+  const commitPrice = (p: PosProduct) => {
+    const raw = priceDraft[p.id];
+    if (raw === undefined) return;
+    const price = Number(raw);
+    if (!Number.isFinite(price) || price < 0) {
+      toast.error("Invalid price");
+      setPriceDraft((d) => {
+        const n = { ...d };
+        delete n[p.id];
+        return n;
+      });
+      return;
+    }
+    if (price === p.price) {
+      setPriceDraft((d) => {
+        const n = { ...d };
+        delete n[p.id];
+        return n;
+      });
+      return;
+    }
+    const optimistic = { ...p, price };
+    patchLocal(optimistic);
+    setPriceDraft((d) => {
+      const n = { ...d };
+      delete n[p.id];
+      return n;
+    });
+    start(async () => {
+      const res = await quickPatchProductAction({ id: p.id, price });
+      if (!res.ok) {
+        patchLocal(p);
+        toast.error(res.error);
+        return;
+      }
+      await applyProductsToLocalCache([res.product]);
+      patchLocal(res.product);
+      toast.success("Price updated");
+    });
+  };
 
   const downloadTemplate = (type: "csv" | "xlsx") => {
     const rows = [
@@ -141,20 +240,43 @@ export function ProductsClient() {
     <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <h1 className="text-xl font-semibold">
-          Products {products.length ? `(${products.length}${nextCursor ? "+" : ""})` : ""}
+          Products{" "}
+          {hydrated ? (
+            <span className="text-muted-foreground font-normal text-base">
+              ({filtered.length}
+              {filtered.length !== allProducts.length ? ` / ${allProducts.length}` : ""})
+            </span>
+          ) : null}
+          {syncing && (
+            <span className="ms-2 text-xs font-normal text-muted-foreground">Syncing…</span>
+          )}
         </h1>
         <div className="flex flex-wrap gap-2">
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search catalog"
-            className="h-11 w-full sm:w-[200px]"
+            placeholder="Search name / Arabic / SKU"
+            className="h-11 w-full sm:w-[220px]"
           />
-          <p className="text-xs text-muted-foreground w-full order-last basis-full">
-            Bulk import: SKU matched case-insensitive (stored UPPER). Missing{" "}
-            <code>taxRate</code> → shop default (5%). Missing <code>taxInclusive</code> → true.
-            Max <strong>500</strong> rows per upload (Supabase/Vercel-safe batches).
-          </p>
+          <div className="flex gap-1">
+            {(
+              [
+                ["all", "All"],
+                ["active", "Active"],
+                ["inactive", "Inactive"],
+              ] as const
+            ).map(([id, label]) => (
+              <Button
+                key={id}
+                type="button"
+                variant={activeFilter === id ? "default" : "outline"}
+                className="h-11"
+                onClick={() => setActiveFilter(id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
           <Button variant="outline" className="h-11" onClick={() => downloadTemplate("csv")}>
             CSV Template
           </Button>
@@ -168,7 +290,7 @@ export function ProductsClient() {
               className="hidden"
               onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
             />
-            Import CSV/XLSX/JSON
+            Import
           </label>
           <Button
             className="h-11"
@@ -181,6 +303,11 @@ export function ProductsClient() {
           </Button>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground">
+        Instant local catalog — search & filters run on-device. Bulk import: SKU case-insensitive
+        (stored UPPER). Missing taxRate → shop default. Max 500 rows/upload.
+      </p>
 
       <div className="rounded-xl border overflow-auto">
         <table className="w-full text-sm min-w-[900px]">
@@ -196,7 +323,7 @@ export function ProductsClient() {
             </tr>
           </thead>
           <tbody>
-            {products.map((p) => (
+            {pageRows.map((p) => (
               <tr key={p.id} className="border-t">
                 <td className="p-3 font-mono text-xs">{p.sku}</td>
                 <td className="p-3">
@@ -208,14 +335,38 @@ export function ProductsClient() {
                   )}
                 </td>
                 <td className="p-3">{p.category}</td>
-                <td className="p-3">{formatCurrency(p.price)}</td>
+                <td className="p-3">
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    className="h-9 w-[6.5rem] text-sm"
+                    value={priceDraft[p.id] ?? String(p.price)}
+                    onChange={(e) =>
+                      setPriceDraft((d) => ({ ...d, [p.id]: e.target.value }))
+                    }
+                    onBlur={() => commitPrice(p)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </td>
                 <td className="p-3">
                   {p.taxRate}% {p.taxInclusive ? "Incl" : "Excl"}
                 </td>
                 <td className="p-3">
-                  <Badge variant={p.isActive ? "default" : "outline"}>
-                    {p.isActive ? "Yes" : "No"}
-                  </Badge>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={p.isActive ? "default" : "outline"}
+                    className="h-9"
+                    disabled={pending}
+                    onClick={() => toggleActive(p)}
+                  >
+                    {p.isActive ? "Active" : "Off"}
+                  </Button>
                 </td>
                 <td className="p-3">
                   <Button
@@ -242,10 +393,17 @@ export function ProductsClient() {
                 </td>
               </tr>
             ))}
-            {!pending && products.length === 0 && (
+            {hydrated && pageRows.length === 0 && (
               <tr>
                 <td colSpan={7} className="p-8 text-center text-muted-foreground">
-                  No products
+                  No products match
+                </td>
+              </tr>
+            )}
+            {!hydrated && (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                  Loading local catalog…
                 </td>
               </tr>
             )}
@@ -253,15 +411,30 @@ export function ProductsClient() {
         </table>
       </div>
 
-      {nextCursor && (
-        <Button
-          variant="outline"
-          className="h-11"
-          disabled={pending}
-          onClick={() => load({ cursor: nextCursor })}
-        >
-          Load more
-        </Button>
+      {filtered.length > PAGE_SIZE && (
+        <div className="flex flex-wrap items-center gap-2 justify-between">
+          <p className="text-xs text-muted-foreground">
+            Page {safePage} of {pageCount}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              className="h-11"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              className="h-11"
+              disabled={safePage >= pageCount}
+              onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
@@ -386,9 +559,9 @@ export function ProductsClient() {
                     return;
                   }
                   await applyProductsToLocalCache([res.product]);
+                  patchLocal(res.product);
                   toast.success(res.created ? "Product created" : "Product updated");
                   setOpen(false);
-                  reload();
                 })
               }
             >
@@ -405,7 +578,10 @@ export function ProductsClient() {
           </DialogHeader>
           {preview && (
             <div className="space-y-3 text-sm">
-              <div>Create: {preview.create.length} · Update: {preview.update.length} · Errors: {preview.errors.length}</div>
+              <div>
+                Create: {preview.create.length} · Update: {preview.update.length} · Errors:{" "}
+                {preview.errors.length}
+              </div>
               {preview.errors.length > 0 && (
                 <div className="rounded border border-destructive/40 p-2 text-destructive">
                   {preview.errors.slice(0, 10).map((e) => (
@@ -417,7 +593,11 @@ export function ProductsClient() {
               )}
               <div className="max-h-64 overflow-auto border rounded">
                 <pre className="p-2 text-xs">
-                  {JSON.stringify({ create: preview.create.slice(0, 5), update: preview.update.slice(0, 5) }, null, 2)}
+                  {JSON.stringify(
+                    { create: preview.create.slice(0, 5), update: preview.update.slice(0, 5) },
+                    null,
+                    2
+                  )}
                 </pre>
               </div>
             </div>
@@ -435,6 +615,7 @@ export function ProductsClient() {
                   }
                   if (res.products?.length) await applyProductsToLocalCache(res.products);
                   else await forceFullCatalogSync();
+                  await refreshFromDexie();
                   const failed = "failed" in res ? Number(res.failed || 0) : 0;
                   if (failed > 0) {
                     toast.message(
@@ -444,7 +625,6 @@ export function ProductsClient() {
                     toast.success(`Imported — created ${res.created}, updated ${res.updated}`);
                   }
                   setImportOpen(false);
-                  reload();
                 })
               }
             >

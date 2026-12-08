@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import type { Role, SessionUser } from "@/lib/types";
 import {
@@ -38,8 +39,9 @@ export async function destroySession(): Promise<void> {
 /**
  * Read session. Prefer short-lived access token.
  * If only refresh (or legacy) is valid, rotate cookies when allowed.
+ * React cache() dedupes multiple requireSession() calls in one request.
  */
-export async function getSession(): Promise<SessionUser | null> {
+export const getSession = cache(async (): Promise<SessionUser | null> => {
   const jar = await cookies();
   const access = jar.get(ACCESS_COOKIE)?.value;
   const refresh = jar.get(REFRESH_COOKIE)?.value;
@@ -57,13 +59,13 @@ export async function getSession(): Promise<SessionUser | null> {
   }
 
   return resolved.user;
-}
+});
 
-export async function requireSession(): Promise<SessionUser> {
+export const requireSession = cache(async (): Promise<SessionUser> => {
   const session = await getSession();
   if (!session) throw new Error("UNAUTHORIZED");
   return session;
-}
+});
 
 export async function requireRole(roles: Role[]): Promise<SessionUser> {
   const session = await requireSession();

@@ -21,9 +21,10 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
-import { ChevronDown, ChevronUp, Minus, Plus, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Minus, Plus, Search, Trash2, X } from "lucide-react";
 
 const GRID_PAGE = 60;
+const EXTRA_LABEL_TAGS = ["Delivery", "Service", "Tip", "Packing"] as const;
 
 export function PosTerminal() {
   const searchRef = useRef<HTMLInputElement>(null);
@@ -178,10 +179,22 @@ export function PosTerminal() {
     });
   };
 
-  const cartPanel = (
+  const cartPanel = (opts?: { showClose?: boolean }) => (
     <div className="flex flex-col h-full min-h-0">
       {/* Payment — one compact row */}
       <div className="shrink-0 px-2.5 py-2 border-b bg-white flex items-center gap-2">
+        {opts?.showClose && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-10 shrink-0 -ms-1"
+            aria-label="Close bill"
+            onClick={() => setCartOpen(false)}
+          >
+            <X className="size-5" />
+          </Button>
+        )}
         <h2 className="font-semibold text-sm sm:text-base truncate flex-1 min-w-0">
           {store.editingOrderId ? "Edit Order" : "Bill"}
           {store.lines.length > 0 && (
@@ -194,7 +207,7 @@ export function PosTerminal() {
           <Button
             type="button"
             variant={store.paymentMethod === "CARD" ? "default" : "outline"}
-            className="h-8 px-3 text-xs"
+            className="h-9 px-3 text-xs"
             onClick={() => store.setPaymentMethod("CARD")}
           >
             CARD
@@ -202,7 +215,7 @@ export function PosTerminal() {
           <Button
             type="button"
             variant={store.paymentMethod === "CASH" ? "default" : "outline"}
-            className="h-8 px-3 text-xs"
+            className="h-9 px-3 text-xs"
             onClick={() => store.setPaymentMethod("CASH")}
           >
             CASH
@@ -272,18 +285,33 @@ export function PosTerminal() {
           <div className="grid grid-cols-2 gap-1.5">
             <Input
               placeholder="Customer name"
-              className="h-9 text-sm"
+              className="h-11"
+              autoComplete="name"
+              enterKeyHint="next"
               value={store.customerName}
               onChange={(e) => store.setCustomerName(e.target.value)}
+              onFocus={(e) => {
+                const el = e.currentTarget;
+                requestAnimationFrame(() =>
+                  el.scrollIntoView({ block: "nearest", behavior: "smooth" })
+                );
+              }}
               aria-invalid={!!liveCustomerError && !store.customerName.trim()}
             />
             <Input
               placeholder="Phone"
-              className="h-9 text-sm"
+              className="h-11"
               inputMode="tel"
               autoComplete="tel"
+              enterKeyHint="done"
               value={store.customerPhone}
               onChange={(e) => store.setCustomerPhone(e.target.value)}
+              onFocus={(e) => {
+                const el = e.currentTarget;
+                requestAnimationFrame(() =>
+                  el.scrollIntoView({ block: "nearest", behavior: "smooth" })
+                );
+              }}
               aria-invalid={!!liveCustomerError && !!store.customerPhone.trim()}
             />
           </div>
@@ -325,8 +353,9 @@ export function PosTerminal() {
                 placeholder="Kitchen notes (optional)"
                 value={store.kitchenNotes}
                 onChange={(e) => store.setKitchenNotes(e.target.value)}
-                rows={1}
-                className="min-h-9 resize-none text-sm"
+                rows={2}
+                className="min-h-11 resize-none"
+                enterKeyHint="done"
               />
               <div className="grid grid-cols-2 gap-1.5">
                 <Input
@@ -335,8 +364,9 @@ export function PosTerminal() {
                   max={500}
                   step="0.01"
                   inputMode="decimal"
-                  className="h-9 text-sm"
+                  className="h-11"
                   placeholder="Packaging AED"
+                  enterKeyHint="next"
                   value={store.packagingChargeAed || ""}
                   onChange={(e) => store.setPackagingChargeAed(Number(e.target.value) || 0)}
                 />
@@ -346,19 +376,44 @@ export function PosTerminal() {
                   max={500}
                   step="0.01"
                   inputMode="decimal"
-                  className="h-9 text-sm"
+                  className="h-11"
                   placeholder="Extra AED"
+                  enterKeyHint="done"
                   value={store.extraChargeAed || ""}
                   onChange={(e) => store.setExtraChargeAed(Number(e.target.value) || 0)}
                 />
               </div>
               {store.extraChargeAed > 0 && (
-                <Input
-                  className="h-9 text-sm"
-                  placeholder="Extra label (e.g. Delivery)"
-                  value={store.extraChargeLabel}
-                  onChange={(e) => store.setExtraChargeLabel(e.target.value)}
-                />
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1">
+                    {EXTRA_LABEL_TAGS.map((tag) => {
+                      const active =
+                        store.extraChargeLabel.trim().toLowerCase() === tag.toLowerCase();
+                      return (
+                        <Button
+                          key={tag}
+                          type="button"
+                          size="sm"
+                          variant={active ? "default" : "outline"}
+                          className={cn(
+                            "h-9 px-2.5 text-xs",
+                            active && "bg-emerald-700 hover:bg-emerald-800"
+                          )}
+                          onClick={() => store.setExtraChargeLabel(tag)}
+                        >
+                          {tag}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <Input
+                    className="h-11"
+                    placeholder="Or type custom label"
+                    enterKeyHint="done"
+                    value={store.extraChargeLabel}
+                    onChange={(e) => store.setExtraChargeLabel(e.target.value)}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -426,7 +481,11 @@ export function PosTerminal() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search name, Arabic, SKU"
-              className="h-9 pl-8 text-sm"
+              className="h-11 pl-9"
+              enterKeyHint="search"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
             />
           </div>
           <div className="relative">
@@ -497,7 +556,7 @@ export function PosTerminal() {
 
       {/* Wide screens: side cart. Smaller laptops use bottom sheet for usable height */}
       <aside className="hidden xl:flex xl:w-[min(420px,38%)] xl:min-w-[340px] flex-col min-h-0 bg-white border-l">
-        {cartPanel}
+        {cartPanel()}
       </aside>
 
       {/* Cart bar — phones + smaller laptops */}
@@ -513,12 +572,13 @@ export function PosTerminal() {
       <Sheet open={cartOpen} onOpenChange={setCartOpen}>
         <SheetContent
           side="bottom"
-          className="h-[min(88dvh,760px)] p-0 flex flex-col rounded-t-2xl"
+          showCloseButton={false}
+          className="h-[min(88dvh,760px)] p-0 flex flex-col rounded-t-2xl gap-0"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Cart</SheetTitle>
           </SheetHeader>
-          {cartPanel}
+          {cartPanel({ showClose: true })}
         </SheetContent>
       </Sheet>
     </div>

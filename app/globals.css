@@ -145,17 +145,16 @@
     @apply bg-background text-foreground;
     overscroll-behavior: none;
   }
-  /* Avoid iOS zoom on focus for inputs under 16px */
-  input,
-  textarea,
-  select {
-    font-size: 16px;
-  }
-  @media (min-width: 768px) {
-    input,
+  /*
+   * iOS Safari zooms the whole page when a focused control is < 16px.
+   * Utility classes like text-sm (14px) override normal base rules, so lock
+   * font-size on small viewports — keeps create-bill fields usable.
+   */
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
     textarea,
     select {
-      font-size: inherit;
+      font-size: 16px !important;
     }
   }
 }

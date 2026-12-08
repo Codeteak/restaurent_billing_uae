@@ -11,12 +11,9 @@ import { toast } from "sonner";
 
 export function SettingsClient() {
   const { settings, loading, setSettings, refreshSettings } = useShopSettings();
-  const [form, setForm] = useState<ShopSettingsDTO | null>(null);
+  const [draft, setDraft] = useState<ShopSettingsDTO | null>(null);
   const [pending, start] = useTransition();
-
-  useEffect(() => {
-    if (settings) setForm(settings);
-  }, [settings]);
+  const form = draft ?? settings;
 
   useEffect(() => {
     if (!settings && !loading) {
@@ -39,7 +36,7 @@ export function SettingsClient() {
           <Input
             className="h-11"
             value={form.shopName}
-            onChange={(e) => setForm({ ...form, shopName: e.target.value })}
+            onChange={(e) => setDraft({ ...form, shopName: e.target.value })}
           />
         </div>
         <div className="grid gap-1">
@@ -48,7 +45,7 @@ export function SettingsClient() {
             className="h-11"
             dir="rtl"
             value={form.shopNameAr}
-            onChange={(e) => setForm({ ...form, shopNameAr: e.target.value })}
+            onChange={(e) => setDraft({ ...form, shopNameAr: e.target.value })}
           />
         </div>
         <div className="grid gap-1">
@@ -56,7 +53,7 @@ export function SettingsClient() {
           <Input
             className="h-11"
             value={form.address}
-            onChange={(e) => setForm({ ...form, address: e.target.value })}
+            onChange={(e) => setDraft({ ...form, address: e.target.value })}
           />
         </div>
         <div className="grid gap-1">
@@ -64,7 +61,7 @@ export function SettingsClient() {
           <Input
             className="h-11"
             value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            onChange={(e) => setDraft({ ...form, phone: e.target.value })}
           />
         </div>
         <div className="grid gap-1">
@@ -72,7 +69,7 @@ export function SettingsClient() {
           <Input
             className="h-11"
             value={form.trn}
-            onChange={(e) => setForm({ ...form, trn: e.target.value })}
+            onChange={(e) => setDraft({ ...form, trn: e.target.value })}
             placeholder="Leave blank to hide TRN on receipts"
           />
         </div>
@@ -83,7 +80,7 @@ export function SettingsClient() {
             step="0.01"
             className="h-11"
             value={form.defaultTaxRate}
-            onChange={(e) => setForm({ ...form, defaultTaxRate: Number(e.target.value) })}
+            onChange={(e) => setDraft({ ...form, defaultTaxRate: Number(e.target.value) })}
           />
         </div>
         <div className="grid gap-1">
@@ -95,7 +92,7 @@ export function SettingsClient() {
             type="button"
             className="h-11 flex-1"
             variant={form.paperWidth === "MM_58" ? "default" : "outline"}
-            onClick={() => setForm({ ...form, paperWidth: "MM_58" })}
+            onClick={() => setDraft({ ...form, paperWidth: "MM_58" })}
           >
             58mm
           </Button>
@@ -103,7 +100,7 @@ export function SettingsClient() {
             type="button"
             className="h-11 flex-1"
             variant={form.paperWidth === "MM_80" ? "default" : "outline"}
-            onClick={() => setForm({ ...form, paperWidth: "MM_80" })}
+            onClick={() => setDraft({ ...form, paperWidth: "MM_80" })}
           >
             80mm
           </Button>
@@ -122,7 +119,7 @@ export function SettingsClient() {
               type="button"
               className="h-11"
               variant={form.printMode === mode ? "default" : "outline"}
-              onClick={() => setForm({ ...form, printMode: mode })}
+              onClick={() => setDraft({ ...form, printMode: mode })}
             >
               {label}
             </Button>
@@ -143,7 +140,7 @@ export function SettingsClient() {
                 toast.error(res.error);
                 return;
               }
-              setForm(res.settings);
+              setDraft(res.settings);
               setSettings(res.settings);
               toast.success("Settings saved");
             })

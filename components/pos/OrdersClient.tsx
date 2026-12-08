@@ -566,7 +566,21 @@ export function OrdersClient() {
                   setReturnOpen(false);
                   setSelected(res.order);
                   setReason("");
-                  load({ reset: true });
+                  // Optimistic list row — avoid full list refetch roundtrip
+                  setOrders((prev) =>
+                    prev.map((o) =>
+                      o.id === res.order.id
+                        ? {
+                            ...o,
+                            status: res.order.status,
+                            grandTotal: res.order.grandTotal,
+                            packagingGross: res.order.packagingGross,
+                            extraChargeGross: res.order.extraChargeGross,
+                            extraChargeLabel: res.order.extraChargeLabel,
+                          }
+                        : o
+                    )
+                  );
                 });
               }}
             >
@@ -603,7 +617,8 @@ export function OrdersClient() {
                   setVoidOpen(false);
                   setSelected(res.order);
                   setReason("");
-                  load({ reset: true });
+                  // Voids are excluded from list — drop row immediately
+                  setOrders((prev) => prev.filter((o) => o.id !== res.order.id));
                 })
               }
             >

@@ -42,6 +42,35 @@ export async function hydrateCatalogFromDexie() {
   rebuildMemory(all);
 }
 
+/** Admin catalog: active + inactive, sorted for management UI (instant from IndexedDB). */
+export async function loadAdminCatalogFromDexie(): Promise<PosProduct[]> {
+  if (!posDb) return [];
+  const all = await posDb.products.toArray();
+  return all.sort((a, b) => {
+    const c = a.category.localeCompare(b.category);
+    if (c !== 0) return c;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function filterAdminCatalog(
+  products: PosProduct[],
+  opts: { q?: string; activeOnly?: boolean | null }
+): PosProduct[] {
+  const q = (opts.q || "").trim().toLowerCase();
+  return products.filter((p) => {
+    if (opts.activeOnly === true && !p.isActive) return false;
+    if (opts.activeOnly === false && p.isActive) return false;
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      (p.nameAlt || "").toLowerCase().includes(q) ||
+      p.sku.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q)
+    );
+  });
+}
+
 /**
  * Chunked incremental sync. Skips network if last sync &lt; 60s (Dexie already hydrated).
  */
@@ -63,7 +92,6 @@ export async function syncCatalogFromServer(opts?: {
   let cursor: string | null = null;
   let total = 0;
   let serverTime = new Date().toISOString();
-  let isFirstPage = true;
 
   // Full replace only when cold (no since) — clear once before first page
   if (!since) {
@@ -84,8 +112,6 @@ export async function syncCatalogFromServer(opts?: {
 
     if (!page.nextCursor) break;
     cursor = page.nextCursor;
-    isFirstPage = false;
-    void isFirstPage;
   }
 
   await posDb.syncMeta.put({ id: "catalog", catalogLastSync: serverTime });
@@ -95,12 +121,11 @@ export async function syncCatalogFromServer(opts?: {
 
 /** After admin create/update/bulk — push products into Dexie + memory immediately. */
 export async function applyProductsToLocalCache(products: PosProduct[]): Promise<void> {
-  if (!posDb || !products.length) {
-    if (products.length) {
-      const map = new Map(memoryProducts.map((p) => [p.id, p]));
-      for (const p of products) map.set(p.id, p);
-      rebuildMemory(Array.from(map.values()));
-    }
+  if (!products.length) return;
+  if (!posDb) {
+    const map = new Map(memoryProducts.map((p) => [p.id, p]));
+    for (const p of products) map.set(p.id, p);
+    rebuildMemory(Array.from(map.values()));
     return;
   }
   await posDb.products.bulkPut(products);

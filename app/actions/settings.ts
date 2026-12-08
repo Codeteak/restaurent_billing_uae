@@ -1,5 +1,6 @@
 "use server";
 
+import { cache } from "react";
 import { prisma } from "@/lib/db/prisma";
 import { requireRole, requireSession } from "@/lib/auth/session";
 import { settingsSchema } from "@/lib/validation";
@@ -34,7 +35,7 @@ function mapSettings(row: {
   };
 }
 
-export async function getShopSettingsAction(): Promise<ShopSettingsDTO | null> {
+export const getShopSettingsAction = cache(async (): Promise<ShopSettingsDTO | null> => {
   try {
     await requireSession();
   } catch {
@@ -50,7 +51,7 @@ export async function getShopSettingsAction(): Promise<ShopSettingsDTO | null> {
   } catch {
     return null;
   }
-}
+});
 
 export async function updateShopSettingsAction(input: unknown) {
   const user = await requireRole(["ADMIN"]);

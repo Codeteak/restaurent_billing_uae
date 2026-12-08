@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidateTag } from "next/cache";
 import { prisma } from "@/lib/db/prisma";
 import { requireRole, requireSession } from "@/lib/auth/session";
 import { productInputSchema } from "@/lib/validation";
@@ -8,6 +9,28 @@ import { decimalToNumber } from "@/lib/money";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import type { PosProduct } from "@/lib/types";
 import { Prisma } from "@prisma/client";
+
+const PRODUCT_LIST_SELECT = {
+  id: true,
+  sku: true,
+  name: true,
+  nameAlt: true,
+  category: true,
+  price: true,
+  taxRate: true,
+  taxInclusive: true,
+  isActive: true,
+  description: true,
+  updatedAt: true,
+} as const;
+
+function bumpProductsCache() {
+  try {
+    revalidateTag("products", "max");
+  } catch {
+    // Tags may be unavailable in some runtimes — local Dexie remains source of truth for UI.
+  }
+}
 
 function mapProduct(p: {
   id: string;
@@ -120,6 +143,7 @@ export async function listProductsAction(opts?: {
     orderBy: [{ category: "asc" }, { name: "asc" }, { id: "asc" }],
     take: limit + 1,
     ...(opts?.cursor ? { skip: 1, cursor: { id: opts.cursor } } : {}),
+    select: PRODUCT_LIST_SELECT,
   });
 
   const hasMore = products.length > limit;
@@ -128,6 +152,62 @@ export async function listProductsAction(opts?: {
     products: page.map(mapProduct),
     nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
   };
+}
+
+/** Inline price / active toggle — lean update for Products admin table. */
+export async function quickPatchProductAction(input: {
+  id: string;
+  price?: number;
+  isActive?: boolean;
+}) {
+  const user = await requireRole(["ADMIN"]);
+  const rl = rateLimit(`product-patch:${user.id}`, 120, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  if (!input.id) return { ok: false as const, error: "Missing product id" };
+  const data: Prisma.ProductUpdateInput = {};
+  if (typeof input.price === "number") {
+    if (!Number.isFinite(input.price) || input.price < 0 || input.price > 100_000) {
+      return { ok: false as const, error: "Invalid price" };
+    }
+    data.price = input.price;
+  }
+  if (typeof input.isActive === "boolean") {
+    data.isActive = input.isActive;
+  }
+  if (Object.keys(data).length === 0) {
+    return { ok: false as const, error: "Nothing to update" };
+  }
+
+  try {
+    const before = await prisma.product.findUnique({
+      where: { id: input.id },
+      select: PRODUCT_LIST_SELECT,
+    });
+    if (!before) return { ok: false as const, error: "Product not found" };
+
+    const product = await prisma.product.update({
+      where: { id: input.id },
+      data,
+      select: PRODUCT_LIST_SELECT,
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "PRODUCT_UPDATE",
+        entityType: "Product",
+        entityId: product.id,
+        beforeJson: before,
+        afterJson: product,
+      },
+    });
+
+    bumpProductsCache();
+    return { ok: true as const, product: mapProduct(product) };
+  } catch {
+    return { ok: false as const, error: "Update failed" };
+  }
 }
 
 export async function upsertProductAction(input: unknown) {
@@ -173,6 +253,7 @@ export async function upsertProductAction(input: unknown) {
     },
   });
 
+  bumpProductsCache();
   return { ok: true as const, product: mapProduct(product), created: !existing };
 }
 
@@ -334,6 +415,7 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
     },
   });
 
+  bumpProductsCache();
   return {
     ok: true as const,
     created,

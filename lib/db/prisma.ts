@@ -18,6 +18,5 @@ export const prisma =
     },
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
-}
+// Always reuse across warm serverless invocations (not only in development).
+globalForPrisma.prisma = prisma;
