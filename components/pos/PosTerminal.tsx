@@ -362,28 +362,28 @@ export function PosTerminal() {
   );
 
   return (
-    <div className="h-[calc(100dvh-57px)] flex flex-col lg:flex-row">
+    <div className="flex-1 min-h-0 h-full flex flex-col lg:flex-row">
       {/* Catalog */}
       <section className="flex-1 lg:w-[65%] flex flex-col min-h-0 border-r">
-        <div className="p-3 border-b space-y-2 sticky top-0 bg-background z-10">
+        <div className="p-2 sm:p-3 border-b space-y-2 shrink-0 bg-background z-10">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
             <Input
               ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search products (/) — name, Arabic, SKU"
+              placeholder="Search name, Arabic, SKU"
               className="h-11 pl-9"
             />
           </div>
           <div className="relative">
-            <div className="flex gap-2 overflow-x-auto pb-1 pe-6 [scrollbar-width:thin]">
+            <div className="flex gap-2 overflow-x-auto pb-1 pe-6 scrollbar-hide">
               {categories.map((c) => (
                 <Button
                   key={c}
                   type="button"
                   variant={category === c ? "default" : "outline"}
-                  className="h-11 shrink-0"
+                  className="h-10 sm:h-11 shrink-0"
                   onClick={() => setCategory(c)}
                 >
                   {c}
@@ -397,8 +397,8 @@ export function PosTerminal() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-auto p-3">
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2">
+        <div className="flex-1 min-h-0 overflow-auto p-2 sm:p-3 pb-20 lg:pb-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2">
             {visible.map((p) => (
               <button
                 key={p.id}
@@ -408,18 +408,22 @@ export function PosTerminal() {
                   toast.message(p.name, { description: formatCurrency(p.price) });
                 }}
                 className={cn(
-                  "text-left rounded-xl border p-3 min-h-[88px] hover:border-emerald-600 hover:bg-emerald-50/50 transition-colors active:scale-[0.98]"
+                  "text-left rounded-xl border p-2.5 sm:p-3 min-h-[84px] sm:min-h-[88px] hover:border-emerald-600 hover:bg-emerald-50/50 transition-colors active:scale-[0.98]"
                 )}
               >
-                <div className="font-medium leading-snug line-clamp-2">{p.name}</div>
+                <div className="font-medium leading-snug line-clamp-2 text-sm sm:text-base">
+                  {p.name}
+                </div>
                 {p.nameAlt && (
                   <div className="text-xs text-muted-foreground line-clamp-1" dir="rtl">
                     {p.nameAlt}
                   </div>
                 )}
                 <div className="mt-2 flex items-center justify-between gap-1">
-                  <span className="font-semibold text-emerald-800">{formatCurrency(p.price)}</span>
-                  <Badge variant="outline" className="text-[10px]">
+                  <span className="font-semibold text-emerald-800 text-sm sm:text-base">
+                    {formatCurrency(p.price)}
+                  </span>
+                  <Badge variant="outline" className="text-[10px] shrink-0">
                     {p.taxInclusive ? "Incl" : "Excl"} {p.taxRate}%
                   </Badge>
                 </div>
@@ -433,17 +437,22 @@ export function PosTerminal() {
       </section>
 
       {/* Desktop cart */}
-      <aside className="hidden lg:flex lg:w-[35%] flex-col min-h-0 bg-white">{cartPanel}</aside>
+      <aside className="hidden lg:flex lg:w-[35%] flex-col min-h-0 bg-white border-l">
+        {cartPanel}
+      </aside>
 
-      {/* Mobile / tablet bottom bar + sheet */}
-      <div className="lg:hidden sticky bottom-0 border-t bg-white p-3 safe-bottom">
-        <Button className="w-full h-12 text-base" onClick={() => setCartOpen(true)}>
-          View Cart • {totals.itemCount} items • AED {totals.grandTotal.toFixed(2)}
+      {/* Mobile / tablet cart bar — sits above bottom app nav */}
+      <div className="lg:hidden fixed inset-x-0 z-40 border-t bg-white p-2 sm:p-3 bottom-[calc(3.5rem+env(safe-area-inset-bottom))]">
+        <Button className="w-full h-12 text-sm sm:text-base" onClick={() => setCartOpen(true)}>
+          Cart · {totals.itemCount} · AED {totals.grandTotal.toFixed(2)}
         </Button>
       </div>
 
       <Sheet open={cartOpen} onOpenChange={setCartOpen}>
-        <SheetContent side="bottom" className="h-[92dvh] p-0 flex flex-col">
+        <SheetContent
+          side="bottom"
+          className="h-[min(92dvh,900px)] p-0 flex flex-col rounded-t-2xl"
+        >
           <SheetHeader className="sr-only">
             <SheetTitle>Cart</SheetTitle>
           </SheetHeader>

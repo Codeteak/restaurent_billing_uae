@@ -166,7 +166,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-dvh flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-emerald-50 via-background to-amber-50">
+    <div className="min-h-dvh flex items-center justify-center p-4 sm:p-6 safe-top safe-bottom bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-emerald-50 via-background to-amber-50">
       <Suspense fallback={<div className="text-muted-foreground">Loading…</div>}>
         <LoginForm />
       </Suspense>

@@ -26,8 +26,8 @@ export function SettingsClient() {
   }
 
   return (
-    <div className="p-4 max-w-xl space-y-4">
-      <h1 className="text-xl font-semibold">Shop Settings</h1>
+    <div className="p-3 sm:p-4 max-w-xl space-y-4 overflow-y-auto min-h-0 flex-1 w-full">
+      <h1 className="text-lg sm:text-xl font-semibold">Shop Settings</h1>
       <div className="grid gap-3">
         <div className="grid gap-1">
           <Label>Shop Name</Label>

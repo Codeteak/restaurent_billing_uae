@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
@@ -22,12 +22,26 @@ export const metadata: Metadata = {
     icon: [{ url: "/yaadro-icon.png", type: "image/png" }],
     apple: [{ url: "/yaadro-icon.png", type: "image/png" }],
   },
+  appleWebApp: {
+    capable: true,
+    title: "Yaadro POS",
+    statusBarStyle: "default",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#047857",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-dvh bg-background`}>
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-dvh bg-background overflow-x-hidden`}
+      >
         {children}
         <Toaster richColors position="top-center" />
       </body>

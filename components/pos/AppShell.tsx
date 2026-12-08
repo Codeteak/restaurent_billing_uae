@@ -59,22 +59,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   const filtered = nav.filter((n) => (user ? n.roles.includes(user.role) : false));
+  const isPos = pathname === "/pos" || pathname.startsWith("/pos/");
 
   return (
-    <div className="min-h-dvh flex flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b bg-white/90 backdrop-blur">
-        <div className="mx-auto max-w-[1600px] px-3 py-2 flex items-center gap-2 flex-wrap">
-          <div className="min-w-0 flex items-center gap-2">
-            <YaadroMark variant="icon" className="size-9 shrink-0" />
-            <div className="min-w-0">
-              <div className="font-semibold truncate">{settings?.shopName || "Yaadro"}</div>
-              <div className="text-xs text-muted-foreground truncate" dir="rtl">
+    <div className="h-dvh max-h-dvh flex flex-col bg-background overflow-hidden">
+      <header className="sticky top-0 z-40 shrink-0 border-b bg-white/95 backdrop-blur safe-top">
+        <div className="mx-auto max-w-[1600px] px-2 sm:px-3 py-1.5 sm:py-2 flex items-center gap-1.5 sm:gap-2">
+          <div className="min-w-0 flex items-center gap-2 flex-1 lg:flex-none">
+            <YaadroMark variant="icon" className="size-8 sm:size-9 shrink-0" />
+            <div className="min-w-0 hidden min-[380px]:block">
+              <div className="font-semibold truncate text-sm sm:text-base max-w-[8rem] sm:max-w-[14rem]">
+                {settings?.shopName || "Yaadro"}
+              </div>
+              <div
+                className="text-[10px] sm:text-xs text-muted-foreground truncate max-w-[8rem] sm:max-w-[14rem] hidden sm:block"
+                dir="rtl"
+              >
                 {settings?.shopNameAr}
               </div>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 flex-1 justify-center flex-wrap">
+          {/* Desktop / large tablet top nav */}
+          <nav className="hidden lg:flex items-center gap-1 flex-1 justify-center">
             {filtered.map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href || pathname.startsWith(item.href + "/");
@@ -96,16 +103,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {settings && <PrinterStatusChip settings={settings} onSettingsChange={setSettings} />}
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
-                <Button variant="outline" className="h-11 gap-2">
+                <Button variant="outline" className="h-10 sm:h-11 gap-1.5 px-2 sm:px-3">
                   <UserRound className="size-4" />
-                  <span className="max-w-[120px] truncate">{user?.name || "…"}</span>
+                  <span className="hidden sm:inline max-w-[100px] truncate text-sm">
+                    {user?.name || "…"}
+                  </span>
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-h-[90dvh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>Switch user</DialogTitle>
                 </DialogHeader>
@@ -187,7 +196,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Dialog>
             <Button
               variant="ghost"
-              className="h-11"
+              size="icon"
+              className="h-10 w-10 sm:h-11 sm:w-11"
+              aria-label="Log out"
               onClick={() =>
                 start(async () => {
                   await logoutAction();
@@ -200,13 +211,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="flex-1 mx-auto w-full max-w-[1600px]">{children}</main>
-      <footer className="border-t bg-white/80">
+
+      <main
+        className={cn(
+          "flex-1 min-h-0 w-full mx-auto max-w-[1600px] flex flex-col",
+          /* room for mobile bottom nav (+ cart bar handled inside POS) */
+          "pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0"
+        )}
+      >
+        {children}
+      </main>
+
+      <footer className="hidden lg:block shrink-0 border-t bg-white/80">
         <div className="mx-auto max-w-[1600px] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
           <div className="text-[11px] text-muted-foreground">Yaadro POS · UAE</div>
           <PoweredBy compact />
         </div>
       </footer>
+
+      {/* Phone / small tablet bottom nav */}
+      <nav
+        className={cn(
+          "lg:hidden fixed inset-x-0 bottom-0 z-50 border-t bg-white/95 backdrop-blur safe-bottom",
+          isPos && "shadow-[0_-4px_12px_rgba(0,0,0,0.04)]"
+        )}
+        aria-label="Main"
+      >
+        <div
+          className="mx-auto max-w-[1600px] grid"
+          style={{ gridTemplateColumns: `repeat(${Math.max(filtered.length, 1)}, minmax(0, 1fr))` }}
+        >
+          {filtered.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href || pathname.startsWith(item.href + "/");
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "flex flex-col items-center justify-center gap-0.5 h-14 text-[10px] font-medium",
+                  active ? "text-emerald-700" : "text-muted-foreground"
+                )}
+              >
+                <Icon className={cn("size-5", active && "stroke-[2.25px]")} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

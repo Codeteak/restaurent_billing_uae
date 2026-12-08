@@ -75,24 +75,24 @@ export function OrdersClient() {
   };
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap gap-2 items-center justify-between">
-        <h1 className="text-xl font-semibold">Order History</h1>
-        <div className="flex gap-2">
+    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
+      <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-center justify-between">
+        <h1 className="text-lg sm:text-xl font-semibold">Order History</h1>
+        <div className="flex gap-2 w-full sm:w-auto">
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search order # / customer"
-            className="h-11 w-[240px]"
+            className="h-11 flex-1 sm:w-[240px]"
           />
-          <Button className="h-11" onClick={() => load({ reset: true })}>
+          <Button className="h-11 shrink-0" onClick={() => load({ reset: true })}>
             Search
           </Button>
         </div>
       </div>
 
-      <div className="rounded-xl border overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="rounded-xl border overflow-x-auto">
+        <table className="w-full text-sm min-w-[640px]">
           <thead className="bg-muted/50 text-left">
             <tr>
               <th className="p-3">Order</th>

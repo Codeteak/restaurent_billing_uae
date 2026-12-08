@@ -44,6 +44,7 @@ export function PrinterStatusChip({
   const [netPort, setNetPort] = useState(String(net.port || 9100));
   const [bridgeUrl, setBridgeUrl] = useState(net.bridgeUrl);
   const [open, setOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [pending, start] = useTransition();
 
   useEffect(() => {
@@ -83,41 +84,45 @@ export function PrinterStatusChip({
             ? `LAN ${net.host}:${net.port}`
             : "Wi‑Fi — set IP";
 
-  return (
-    <div className="flex items-center gap-1.5 flex-wrap">
-      <Select
-        value={effective.paperWidth}
-        onValueChange={(v) => patchLocal({ paperWidth: v as PaperWidth })}
-      >
-        <SelectTrigger className="h-11 w-[100px]">
-          <SelectValue placeholder="Paper" />
-        </SelectTrigger>
-        <SelectContent position="popper" className="z-[100]">
-          <SelectItem value="MM_58">58mm</SelectItem>
-          <SelectItem value="MM_80">80mm</SelectItem>
-        </SelectContent>
-      </Select>
+  const renderPaperSelect = (fullWidth?: boolean) => (
+    <Select
+      value={effective.paperWidth}
+      onValueChange={(v) => patchLocal({ paperWidth: v as PaperWidth })}
+    >
+      <SelectTrigger className={fullWidth ? "h-11 w-full" : "h-11 w-[100px]"}>
+        <SelectValue placeholder="Paper" />
+      </SelectTrigger>
+      <SelectContent position="popper" className="z-[100]">
+        <SelectItem value="MM_58">58mm</SelectItem>
+        <SelectItem value="MM_80">80mm</SelectItem>
+      </SelectContent>
+    </Select>
+  );
 
-      <Select
-        value={effective.printMode}
-        onValueChange={(v) => patchLocal({ printMode: v as PrintMode })}
-      >
-        <SelectTrigger className="h-11 w-[150px]">
-          <SelectValue placeholder="Mode" />
-        </SelectTrigger>
-        <SelectContent position="popper" className="z-[100]">
-          <SelectItem value="SYSTEM">System (USB/Wi‑Fi)</SelectItem>
-          <SelectItem value="BLUETOOTH">Bluetooth</SelectItem>
-          <SelectItem value="USB">USB (WebUSB)</SelectItem>
-          <SelectItem value="NETWORK">Wi‑Fi / Network</SelectItem>
-        </SelectContent>
-      </Select>
+  const renderModeSelect = (fullWidth?: boolean) => (
+    <Select
+      value={effective.printMode}
+      onValueChange={(v) => patchLocal({ printMode: v as PrintMode })}
+    >
+      <SelectTrigger className={fullWidth ? "h-11 w-full" : "h-11 w-[150px]"}>
+        <SelectValue placeholder="Mode" />
+      </SelectTrigger>
+      <SelectContent position="popper" className="z-[100]">
+        <SelectItem value="SYSTEM">System (USB/Wi‑Fi)</SelectItem>
+        <SelectItem value="BLUETOOTH">Bluetooth</SelectItem>
+        <SelectItem value="USB">USB (WebUSB)</SelectItem>
+        <SelectItem value="NETWORK">Wi‑Fi / Network</SelectItem>
+      </SelectContent>
+    </Select>
+  );
 
+  const connectActions = (
+    <>
       {effective.printMode === "BLUETOOTH" && (
         <Button
           type="button"
           variant={ble.connected ? "secondary" : "outline"}
-          className="h-11 gap-1.5"
+          className="h-11 gap-1.5 w-full sm:w-auto"
           disabled={pending}
           onClick={() =>
             start(async () => {
@@ -143,7 +148,7 @@ export function PrinterStatusChip({
         <Button
           type="button"
           variant={usb.connected ? "secondary" : "outline"}
-          className="h-11 gap-1.5"
+          className="h-11 gap-1.5 w-full sm:w-auto"
           disabled={pending}
           onClick={() =>
             start(async () => {
@@ -168,12 +173,12 @@ export function PrinterStatusChip({
       {effective.printMode === "NETWORK" && (
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
-            <Button type="button" variant="outline" className="h-11 gap-1.5">
+            <Button type="button" variant="outline" className="h-11 gap-1.5 w-full sm:w-auto">
               <Wifi className="size-4" />
               {net.configured ? "Network IP" : "Set Wi‑Fi IP"}
             </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Wi‑Fi / LAN thermal printer</DialogTitle>
             </DialogHeader>
@@ -228,16 +233,57 @@ export function PrinterStatusChip({
           </DialogContent>
         </Dialog>
       )}
+    </>
+  );
 
-      {effective.printMode === "SYSTEM" && (
-        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
-          <Printer className="size-3.5" /> System dialog
+  return (
+    <div className="flex items-center gap-1 sm:gap-1.5">
+      {/* Phone / small tablet: one printer button */}
+      <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
+        <DialogTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="h-10 w-10 md:hidden"
+            aria-label="Printer settings"
+          >
+            <Printer className="size-4" />
+          </Button>
+        </DialogTrigger>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Printer</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">{modeHint}</p>
+            <div className="grid gap-2">
+              <label className="text-xs font-medium">Paper</label>
+              {renderPaperSelect(true)}
+            </div>
+            <div className="grid gap-2">
+              <label className="text-xs font-medium">Mode</label>
+              {renderModeSelect(true)}
+            </div>
+            {connectActions}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Tablet landscape / desktop: inline controls */}
+      <div className="hidden md:flex items-center gap-1.5">
+        {renderPaperSelect()}
+        {renderModeSelect()}
+        {connectActions}
+        {effective.printMode === "SYSTEM" && (
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
+            <Printer className="size-3.5" /> System dialog
+          </span>
+        )}
+        <span className="hidden xl:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
+          {modeHint}
         </span>
-      )}
-
-      <span className="hidden lg:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
-        {modeHint}
-      </span>
+      </div>
     </div>
   );
 }

@@ -119,7 +119,7 @@ export function ProductsClient() {
   };
 
   return (
-    <div className="p-4 space-y-4">
+    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <h1 className="text-xl font-semibold">Products ({products.length})</h1>
         <div className="flex flex-wrap gap-2">
@@ -127,7 +127,7 @@ export function ProductsClient() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search catalog"
-            className="h-11 w-[200px]"
+            className="h-11 w-full sm:w-[200px]"
           />
           <p className="text-xs text-muted-foreground w-full order-last basis-full">
             Bulk import: SKU matched case-insensitive (stored UPPER). Missing{" "}

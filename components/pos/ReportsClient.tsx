@@ -123,9 +123,9 @@ export function ReportsClient() {
   const productRows = mode === "top" ? report?.products || [] : report?.slowMovers || [];
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex flex-wrap gap-2 items-center justify-between">
-        <h1 className="text-xl font-semibold">Sales Reports</h1>
+    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
+      <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-start sm:items-center justify-between">
+        <h1 className="text-lg sm:text-xl font-semibold">Sales Reports</h1>
         <div className="flex flex-wrap gap-2">
           {presets.map((p) => (
             <Button
