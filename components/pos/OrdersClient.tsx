@@ -30,7 +30,35 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { ListSkeleton } from "@/components/pos/PageSkeleton";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
+
+function summaryToPartialOrder(row: OrderListDTO): OrderDTO {
+  return {
+    id: row.id,
+    orderNumber: row.orderNumber,
+    tokenNumber: row.tokenNumber,
+    status: row.status,
+    paymentMethod: row.paymentMethod,
+    customerName: row.customerName,
+    customerPhone: row.customerPhone,
+    kitchenNotes: null,
+    packagingGross: row.packagingGross,
+    packagingBaseExclTax: "0.00",
+    packagingTax: "0.00",
+    extraChargeGross: row.extraChargeGross,
+    extraChargeLabel: row.extraChargeLabel,
+    extraChargeBaseExclTax: "0.00",
+    extraChargeTax: "0.00",
+    subtotalExclTax: "0.00",
+    totalTax: row.totalTax,
+    grandTotal: row.grandTotal,
+    createdAt: row.createdAt,
+    updatedAt: row.createdAt,
+    items: [],
+  };
+}
 
 type DatePreset = "today" | "yesterday" | "last7" | "month" | "custom";
 
@@ -73,12 +101,17 @@ export function OrdersClient() {
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [selected, setSelected] = useState<OrderDTO | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [pending, start] = useTransition();
   const [loadingMore, setLoadingMore] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
+  const detailReqSeq = useRef(0);
 
   const reqSeq = useRef(0);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -98,7 +131,12 @@ export function OrdersClient() {
     (opts?: { reset?: boolean; cursor?: string | null }) => {
       const seq = ++reqSeq.current;
       const reset = !!opts?.reset;
-      if (!reset && opts?.cursor) {
+      if (reset) {
+        setListLoading(true);
+        setOrders([]);
+        setNextCursor(null);
+        nextCursorRef.current = null;
+      } else if (opts?.cursor) {
         setLoadingMore(true);
         loadingMoreRef.current = true;
       }
@@ -118,6 +156,7 @@ export function OrdersClient() {
           if (seq === reqSeq.current) toast.error("Failed to load orders");
         } finally {
           if (seq === reqSeq.current) {
+            setListLoading(false);
             setLoadingMore(false);
             loadingMoreRef.current = false;
           }
@@ -170,18 +209,43 @@ export function OrdersClient() {
     setTo(customTo);
   };
 
-  const openDetail = (id: string) => {
-    start(async () => {
+  const fetchDetail = useCallback(async (id: string) => {
+    const seq = ++detailReqSeq.current;
+    setDetailLoading(true);
+    setDetailError(null);
+    setOpeningId(id);
+    try {
       const order = await getOrderAction(id);
-      if (order) {
-        setSelected(order);
-        const qty: Record<string, number> = {};
-        order.items.forEach((i) => {
-          qty[i.id] = 0;
-        });
-        setReturnQty(qty);
+      if (seq !== detailReqSeq.current) return;
+      if (!order) {
+        setDetailError("Order not found");
+        return;
       }
-    });
+      setSelected(order);
+      const qty: Record<string, number> = {};
+      order.items.forEach((i) => {
+        qty[i.id] = 0;
+      });
+      setReturnQty(qty);
+      setDetailError(null);
+    } catch {
+      if (seq === detailReqSeq.current) {
+        setDetailError("Failed to load order details");
+      }
+    } finally {
+      if (seq === detailReqSeq.current) {
+        setDetailLoading(false);
+        setOpeningId(null);
+      }
+    }
+  }, []);
+
+  const openDetail = (row: OrderListDTO) => {
+    setSelected(summaryToPartialOrder(row));
+    setReturnQty({});
+    setDetailError(null);
+    setOpeningId(row.id);
+    void fetchDetail(row.id);
   };
 
   return (
@@ -250,18 +314,30 @@ export function OrdersClient() {
         )}
       </div>
 
+      {listLoading ? (
+        <ListSkeleton rows={8} />
+      ) : (
+        <>
       {/* Mobile cards */}
       <div className="md:hidden space-y-2">
         {orders.map((o) => (
           <button
             key={o.id}
             type="button"
-            onClick={() => openDetail(o.id)}
+            onClick={() => openDetail(o)}
             className="w-full text-left rounded-xl border p-3 hover:bg-emerald-50/40 active:scale-[0.99] transition"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="font-medium truncate">{o.orderNumber}</div>
+                <div className="font-medium truncate flex items-center gap-2">
+                  {o.orderNumber}
+                  {openingId === o.id && (
+                    <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      Opening…
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-muted-foreground">Token #{o.tokenNumber}</div>
               </div>
               <div className="text-right shrink-0">
@@ -302,10 +378,18 @@ export function OrdersClient() {
               <tr
                 key={o.id}
                 className="border-t hover:bg-emerald-50/40 cursor-pointer"
-                onClick={() => openDetail(o.id)}
+                onClick={() => openDetail(o)}
               >
                 <td className="p-3 font-medium">
-                  {o.orderNumber}
+                  <div className="flex items-center gap-2">
+                    {o.orderNumber}
+                    {openingId === o.id && (
+                      <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+                        <Loader2 className="size-3.5 animate-spin" />
+                        Opening…
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs text-muted-foreground">Token #{o.tokenNumber}</div>
                 </td>
                 <td className="p-3">
@@ -340,8 +424,21 @@ export function OrdersClient() {
               ? "End of list"
               : null}
       </div>
+        </>
+      )}
 
-      <Dialog open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
+      <Dialog
+        open={!!selected}
+        onOpenChange={(o) => {
+          if (!o) {
+            detailReqSeq.current += 1;
+            setSelected(null);
+            setDetailLoading(false);
+            setDetailError(null);
+            setOpeningId(null);
+          }
+        }}
+      >
         <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain">
           {selected && (
             <>
@@ -363,53 +460,92 @@ export function OrdersClient() {
                   <span>Customer</span>
                   <span>{selected.customerName || selected.customerPhone || "—"}</span>
                 </div>
-                <div className="border rounded-md divide-y">
-                  {selected.items.map((i) => (
-                    <div key={i.id} className="p-2 flex justify-between gap-2">
-                      <div>
-                        <div>
-                          {i.qty}× {i.name}
-                        </div>
-                        {i.nameAlt && (
-                          <div className="text-xs text-muted-foreground" dir="rtl">
-                            {i.nameAlt}
-                          </div>
-                        )}
-                      </div>
-                      <div>{formatCurrency(Number(i.lineTotal))}</div>
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>When</span>
+                  <span>{formatDubai(new Date(selected.createdAt))}</span>
+                </div>
+
+                {detailError ? (
+                  <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 space-y-2">
+                    <p className="text-sm text-destructive">{detailError}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-10"
+                      onClick={() => void fetchDetail(selected.id)}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                ) : detailLoading && selected.items.length === 0 ? (
+                  <div className="space-y-3 animate-pulse" role="status" aria-busy="true" aria-label="Loading order details">
+                    <div className="border rounded-md divide-y overflow-hidden">
+                      {Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="h-11 bg-muted/50" aria-hidden />
+                      ))}
                     </div>
-                  ))}
-                </div>
-                {Number(selected.packagingGross) > 0 && (
-                  <div className="flex justify-between">
-                    <span>Packaging</span>
-                    <span>{formatCurrency(Number(selected.packagingGross))}</span>
+                    <div className="h-4 w-2/3 rounded bg-muted/60" aria-hidden />
+                    <div className="h-4 w-1/2 rounded bg-muted/60" aria-hidden />
+                    <div className="h-5 w-1/3 rounded bg-muted/70" aria-hidden />
                   </div>
+                ) : (
+                  <>
+                    <div className="border rounded-md divide-y">
+                      {selected.items.map((i) => (
+                        <div key={i.id} className="p-2 flex justify-between gap-2">
+                          <div>
+                            <div>
+                              {i.qty}× {i.name}
+                            </div>
+                            {i.nameAlt && (
+                              <div className="text-xs text-muted-foreground" dir="rtl">
+                                {i.nameAlt}
+                              </div>
+                            )}
+                          </div>
+                          <div>{formatCurrency(Number(i.lineTotal))}</div>
+                        </div>
+                      ))}
+                      {!detailLoading && selected.items.length === 0 && (
+                        <div className="p-3 text-muted-foreground text-center">No line items</div>
+                      )}
+                    </div>
+                    {Number(selected.packagingGross) > 0 && (
+                      <div className="flex justify-between">
+                        <span>Packaging</span>
+                        <span>{formatCurrency(Number(selected.packagingGross))}</span>
+                      </div>
+                    )}
+                    {Number(selected.extraChargeGross) > 0 && (
+                      <div className="flex justify-between">
+                        <span>{selected.extraChargeLabel || "Extra charge"}</span>
+                        <span>{formatCurrency(Number(selected.extraChargeGross))}</span>
+                      </div>
+                    )}
+                    {!detailLoading && (
+                      <>
+                        <div className="flex justify-between">
+                          <span>Subtotal excl. VAT</span>
+                          <span>{formatCurrency(Number(selected.subtotalExclTax))}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>VAT</span>
+                          <span>{formatCurrency(Number(selected.totalTax))}</span>
+                        </div>
+                      </>
+                    )}
+                    <div className="flex justify-between font-semibold">
+                      <span>Grand Total</span>
+                      <span>{formatCurrency(Number(selected.grandTotal))}</span>
+                    </div>
+                  </>
                 )}
-                {Number(selected.extraChargeGross) > 0 && (
-                  <div className="flex justify-between">
-                    <span>{selected.extraChargeLabel || "Extra charge"}</span>
-                    <span>{formatCurrency(Number(selected.extraChargeGross))}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span>Subtotal excl. VAT</span>
-                  <span>{formatCurrency(Number(selected.subtotalExclTax))}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>VAT</span>
-                  <span>{formatCurrency(Number(selected.totalTax))}</span>
-                </div>
-                <div className="flex justify-between font-semibold">
-                  <span>Grand Total</span>
-                  <span>{formatCurrency(Number(selected.grandTotal))}</span>
-                </div>
               </div>
               <DialogFooter className="flex-col sm:flex-col gap-2">
                 <Button
                   className="h-11 w-full"
                   variant="secondary"
-                  disabled={!settings}
+                  disabled={!settings || detailLoading || !!detailError || selected.items.length === 0}
                   onClick={() =>
                     settings &&
                     printJobsSequential([{ kind: "CUSTOMER", order: selected, settings }])
@@ -421,6 +557,9 @@ export function OrdersClient() {
                   className="h-11 w-full"
                   variant="outline"
                   disabled={
+                    detailLoading ||
+                    !!detailError ||
+                    selected.items.length === 0 ||
                     selected.status === "VOID" ||
                     selected.status === "RETURNED" ||
                     selected.status === "PARTIALLY_RETURNED"
@@ -457,7 +596,11 @@ export function OrdersClient() {
                   className="h-11 w-full"
                   variant="outline"
                   disabled={
-                    selected.status === "VOID" || selected.status === "RETURNED"
+                    detailLoading ||
+                    !!detailError ||
+                    selected.items.length === 0 ||
+                    selected.status === "VOID" ||
+                    selected.status === "RETURNED"
                   }
                   onClick={() => setReturnOpen(true)}
                 >
@@ -466,7 +609,7 @@ export function OrdersClient() {
                 <Button
                   className="h-11 w-full"
                   variant="destructive"
-                  disabled={selected.status === "VOID"}
+                  disabled={detailLoading || !!detailError || selected.status === "VOID"}
                   onClick={() => setVoidOpen(true)}
                 >
                   Void Order

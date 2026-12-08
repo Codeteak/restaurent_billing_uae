@@ -21,9 +21,15 @@ type ShopSettingsContextValue = {
 
 const ShopSettingsContext = createContext<ShopSettingsContextValue | null>(null);
 
-export function ShopSettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<ShopSettingsDTO | null>(null);
-  const [loading, setLoading] = useState(true);
+export function ShopSettingsProvider({
+  children,
+  initialSettings = null,
+}: {
+  children: ReactNode;
+  initialSettings?: ShopSettingsDTO | null;
+}) {
+  const [settings, setSettings] = useState<ShopSettingsDTO | null>(initialSettings);
+  const [loading, setLoading] = useState(!initialSettings);
 
   const refreshSettings = useCallback(async () => {
     try {
@@ -38,8 +44,12 @@ export function ShopSettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshSettings();
-  }, [refreshSettings]);
+    if (!initialSettings) {
+      refreshSettings();
+      return;
+    }
+    setLoading(false);
+  }, [initialSettings, refreshSettings]);
 
   const value = useMemo(
     () => ({ settings, loading, setSettings, refreshSettings }),

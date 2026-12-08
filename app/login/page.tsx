@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
-import { Store, UserRound } from "lucide-react";
+import { Eye, EyeOff, Store, UserRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type LoginMode = "shop" | "cashier";
@@ -23,9 +23,19 @@ function LoginForm() {
   const [email, setEmail] = useState("admin@yaadro.ae");
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showPin, setShowPin] = useState(false);
   const [pending, start] = useTransition();
 
+  const switchMode = (next: LoginMode) => {
+    setMode(next);
+    setShowPassword(false);
+    setShowPin(false);
+  };
+
   const goIn = (name: string) => {
+    setShowPassword(false);
+    setShowPin(false);
     toast.success(`Welcome, ${name}`);
     router.replace(nextPath);
     router.refresh();
@@ -33,6 +43,7 @@ function LoginForm() {
 
   const onShopSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setShowPassword(false);
     start(async () => {
       const res = await shopLoginAction({ email, password });
       if (!res.ok) {
@@ -45,6 +56,7 @@ function LoginForm() {
 
   const onCashierSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setShowPin(false);
     start(async () => {
       const res = await cashierLoginAction({ pin });
       if (!res.ok) {
@@ -74,7 +86,7 @@ function LoginForm() {
               type="button"
               variant={mode === "shop" ? "default" : "outline"}
               className={cn("h-11", mode === "shop" && "bg-emerald-700 hover:bg-emerald-800")}
-              onClick={() => setMode("shop")}
+              onClick={() => switchMode("shop")}
             >
               <Store className="size-4 mr-1.5" />
               Shop / Admin
@@ -83,7 +95,7 @@ function LoginForm() {
               type="button"
               variant={mode === "cashier" ? "default" : "outline"}
               className={cn("h-11", mode === "cashier" && "bg-emerald-700 hover:bg-emerald-800")}
-              onClick={() => setMode("cashier")}
+              onClick={() => switchMode("cashier")}
             >
               <UserRound className="size-4 mr-1.5" />
               Cashier
@@ -106,15 +118,25 @@ function LoginForm() {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="password">Password</Label>
-                <Input
-                  id="password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="h-11"
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    id="password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="h-11 pe-12"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="absolute inset-y-0 end-0 flex items-center justify-center min-w-11 px-3 text-muted-foreground hover:text-foreground"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowPassword((v) => !v)}
+                  >
+                    {showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+                  </button>
+                </div>
               </div>
               <Button
                 type="submit"
@@ -128,18 +150,29 @@ function LoginForm() {
             <form onSubmit={onCashierSubmit} className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="pin">Cashier PIN</Label>
-                <Input
-                  id="pin"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  placeholder="4–6 digit PIN"
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  className="h-14 text-center text-2xl tracking-[0.4em]"
-                  required
-                  minLength={4}
-                  maxLength={6}
-                />
+                <div className="relative">
+                  <Input
+                    id="pin"
+                    type={showPin ? "text" : "password"}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="4–6 digit PIN"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="h-14 pe-12 text-center text-2xl tracking-[0.4em]"
+                    required
+                    minLength={4}
+                    maxLength={6}
+                  />
+                  <button
+                    type="button"
+                    className="absolute inset-y-0 end-0 flex items-center justify-center min-w-11 px-3 text-muted-foreground hover:text-foreground"
+                    aria-label={showPin ? "Hide PIN" : "Show PIN"}
+                    onClick={() => setShowPin((v) => !v)}
+                  >
+                    {showPin ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+                  </button>
+                </div>
               </div>
               <Button
                 type="submit"

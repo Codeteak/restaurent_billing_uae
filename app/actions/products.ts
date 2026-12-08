@@ -62,6 +62,18 @@ function mapProduct(p: {
 
 const SYNC_PAGE = 150;
 
+/** Lightweight category list for POS progressive shell (before full catalog sync). */
+export async function listActiveCategoriesAction(): Promise<string[]> {
+  await requireSession();
+  const rows = await prisma.product.findMany({
+    where: { isActive: true },
+    distinct: ["category"],
+    select: { category: true },
+    orderBy: { category: "asc" },
+  });
+  return rows.map((r) => r.category);
+}
+
 /**
  * Chunked POS catalog sync (slim fields, no description).
  * Pass `{ sinceIso, cursor }` — or legacy `sinceIso` string for first page only.

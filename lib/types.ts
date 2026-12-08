@@ -86,6 +86,7 @@ export interface OrderListDTO {
   packagingGross: string;
   extraChargeGross: string;
   extraChargeLabel?: string | null;
+  totalTax: string;
   grandTotal: string;
   createdAt: string;
 }

@@ -3,13 +3,18 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { usePosStore } from "@/store/usePosStore";
 import {
+  categoryHasProducts,
+  getCatalogSyncProgress,
   getCategories,
   getMemoryProducts,
   hydrateCatalogFromDexie,
   searchMemoryProducts,
   subscribeCatalog,
+  subscribeCatalogSync,
   syncCatalogFromServer,
+  type CatalogSyncProgress,
 } from "@/lib/catalog/memory";
+import { listActiveCategoriesAction } from "@/app/actions/products";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
@@ -21,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
-import { ChevronDown, ChevronUp, Minus, Plus, Search, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, Minus, Plus, Search, Trash2, X } from "lucide-react";
 
 const GRID_PAGE = 60;
 const EXTRA_LABEL_TAGS = ["Delivery", "Service", "Tip", "Packing"] as const;
@@ -34,7 +39,9 @@ export function PosTerminal() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [products, setProducts] = useState(getMemoryProducts());
+  const [catalogReady, setCatalogReady] = useState(() => getMemoryProducts().length > 0);
   const [categories, setCategories] = useState<string[]>(["All"]);
+  const [syncProgress, setSyncProgress] = useState<CatalogSyncProgress>(() => getCatalogSyncProgress());
   const [visibleLimit, setVisibleLimit] = useState(GRID_PAGE);
   const [cartOpen, setCartOpen] = useState(false);
   const [billDetailsOpen, setBillDetailsOpen] = useState(false);
@@ -72,6 +79,7 @@ export function PosTerminal() {
   const applyCatalog = () => {
     const list = getMemoryProducts();
     setProducts(list);
+    setCatalogReady(true);
     const cats = getCategories();
     setCategories(["All", ...cats]);
     // Phones: default to first real category to cut DOM; desktop keeps All
@@ -85,14 +93,42 @@ export function PosTerminal() {
   };
 
   useEffect(() => {
-    hydrateCatalogFromDexie().then(applyCatalog);
+    let cancelled = false;
+    hydrateCatalogFromDexie().then(() => {
+      if (cancelled) return;
+      applyCatalog();
+      // Cold cache: pull category pills early so cashier can start navigating
+      if (getCategories().length === 0) {
+        listActiveCategoriesAction()
+          .then((cats) => {
+            if (cancelled || !cats.length) return;
+            setCategories(["All", ...cats]);
+            setCatalogReady(true);
+            if (!defaultCategorySet.current) {
+              defaultCategorySet.current = true;
+              const narrow =
+                typeof window !== "undefined" &&
+                window.matchMedia("(max-width: 1023px)").matches;
+              if (narrow) setCategory(cats[0]!);
+            }
+          })
+          .catch(() => {
+            /* sync will still populate */
+          });
+      }
+    });
     syncCatalogFromServer()
-      .then(applyCatalog)
+      .then(() => {
+        if (!cancelled) applyCatalog();
+      })
       .catch(() => toast.error("Catalog sync failed — using local cache if available"));
 
     const unsub = subscribeCatalog(applyCatalog);
+    const unsubSync = subscribeCatalogSync(setSyncProgress);
     return () => {
+      cancelled = true;
       unsub();
+      unsubSync();
     };
   }, []);
 
@@ -120,6 +156,12 @@ export function PosTerminal() {
   );
   const visible = filtered.slice(0, visibleLimit);
   const hasMoreProducts = filtered.length > visibleLimit;
+  const categoryPending =
+    syncProgress.syncing &&
+    !debouncedQuery.trim() &&
+    category !== "All" &&
+    !categoryHasProducts(category);
+  const showGridSkeleton = !catalogReady || categoryPending;
 
   const submitBill = () => {
     const payload = store.getCreatePayload();
@@ -474,33 +516,57 @@ export function PosTerminal() {
       {/* Catalog — full width until xl so ~13–14" laptops use cart sheet */}
       <section className="flex-1 xl:min-w-0 xl:flex-[1.35] flex flex-col min-h-0 border-r">
         <div className="p-2 border-b space-y-1.5 shrink-0 bg-background z-10">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-            <Input
-              ref={searchRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, Arabic, SKU"
-              className="h-11 pl-9"
-              enterKeyHint="search"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+              <Input
+                ref={searchRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search name, Arabic, SKU"
+                className="h-11 pl-9"
+                enterKeyHint="search"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
+            </div>
+            {syncProgress.syncing && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 shrink-0 rounded-md border bg-amber-50 text-amber-900 px-2 py-1.5 text-[11px] font-medium"
+                role="status"
+              >
+                <Loader2 className="size-3.5 animate-spin" />
+                Syncing menu
+                {syncProgress.categoriesSeen > 0
+                  ? ` (${syncProgress.categoriesSeen} cat${syncProgress.categoriesSeen === 1 ? "" : "s"})`
+                  : "…"}
+              </span>
+            )}
           </div>
           <div className="relative">
             <div className="flex gap-1.5 overflow-x-auto pb-0.5 pe-6 scrollbar-hide">
-              {categories.map((c) => (
-                <Button
-                  key={c}
-                  type="button"
-                  variant={category === c ? "default" : "outline"}
-                  className="h-8 shrink-0 text-xs px-2.5"
-                  onClick={() => setCategory(c)}
-                >
-                  {c}
-                </Button>
-              ))}
+              {!catalogReady && categories.length <= 1 ? (
+                Array.from({ length: 5 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-8 w-20 shrink-0 rounded-md bg-muted animate-pulse"
+                    aria-hidden
+                  />
+                ))
+              ) : (
+                categories.map((c) => (
+                  <Button
+                    key={c}
+                    type="button"
+                    variant={category === c ? "default" : "outline"}
+                    className="h-8 shrink-0 text-xs px-2.5"
+                    onClick={() => setCategory(c)}
+                  >
+                    {c}
+                  </Button>
+                ))
+              )}
             </div>
             <div
               aria-hidden
@@ -510,6 +576,23 @@ export function PosTerminal() {
         </div>
 
         <div className="flex-1 min-h-0 overflow-auto p-2 pb-[calc(7.25rem+env(safe-area-inset-bottom))] lg:pb-14 xl:pb-2">
+          {showGridSkeleton ? (
+            <div
+              className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5 gap-1.5 animate-pulse"
+              role="status"
+              aria-busy="true"
+              aria-label={categoryPending ? `Loading ${category}` : "Loading products"}
+            >
+              {Array.from({ length: 18 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="min-h-[58px] rounded-md border border-slate-200 bg-muted/50"
+                  aria-hidden
+                />
+              ))}
+            </div>
+          ) : (
+            <>
           <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5 gap-1.5">
             {visible.map((p) => (
               <button
@@ -550,6 +633,8 @@ export function PosTerminal() {
           )}
           {visible.length === 0 && (
             <p className="text-center text-muted-foreground py-16">No products match</p>
+          )}
+            </>
           )}
         </div>
       </section>

@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { updateShopSettingsAction } from "@/app/actions/settings";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import type { ShopSettingsDTO } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PageSkeleton } from "@/components/pos/PageSkeleton";
 import { toast } from "sonner";
 
 export function SettingsClient() {
+  const router = useRouter();
   const { settings, loading, setSettings, refreshSettings } = useShopSettings();
   const [draft, setDraft] = useState<ShopSettingsDTO | null>(null);
   const [pending, start] = useTransition();
@@ -24,7 +27,7 @@ export function SettingsClient() {
   }, [settings, loading, refreshSettings]);
 
   if (!form) {
-    return <div className="p-4 text-muted-foreground">Loading settings…</div>;
+    return <PageSkeleton title="Loading settings" />;
   }
 
   return (
@@ -135,14 +138,25 @@ export function SettingsClient() {
           disabled={pending}
           onClick={() =>
             start(async () => {
-              const res = await updateShopSettingsAction(form);
+              const res = await updateShopSettingsAction({
+                shopName: form.shopName,
+                shopNameAr: form.shopNameAr,
+                address: form.address,
+                phone: form.phone,
+                trn: form.trn,
+                defaultTaxRate: form.defaultTaxRate,
+                currency: "AED",
+                paperWidth: form.paperWidth,
+                printMode: form.printMode,
+              });
               if (!res.ok) {
                 toast.error(res.error);
                 return;
               }
               setDraft(res.settings);
               setSettings(res.settings);
-              toast.success("Settings saved");
+              toast.success("Shop settings saved");
+              router.refresh();
             })
           }
         >

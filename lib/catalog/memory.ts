@@ -10,14 +10,51 @@ let memoryProducts: PosProduct[] = [];
 const byId = new Map<string, PosProduct>();
 const listeners = new Set<() => void>();
 
+export type CatalogSyncProgress = {
+  syncing: boolean;
+  pagesLoaded: number;
+  productsLoaded: number;
+  categoriesSeen: number;
+};
+
+let syncProgress: CatalogSyncProgress = {
+  syncing: false,
+  pagesLoaded: 0,
+  productsLoaded: 0,
+  categoriesSeen: 0,
+};
+const syncListeners = new Set<(p: CatalogSyncProgress) => void>();
+
 function emit() {
   listeners.forEach((l) => l());
+}
+
+function emitSync() {
+  const snap = { ...syncProgress };
+  syncListeners.forEach((l) => l(snap));
+}
+
+function setSyncProgress(partial: Partial<CatalogSyncProgress>) {
+  syncProgress = { ...syncProgress, ...partial };
+  emitSync();
 }
 
 export function subscribeCatalog(listener: () => void) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+export function getCatalogSyncProgress(): CatalogSyncProgress {
+  return syncProgress;
+}
+
+export function subscribeCatalogSync(listener: (p: CatalogSyncProgress) => void) {
+  syncListeners.add(listener);
+  listener({ ...syncProgress });
+  return () => {
+    syncListeners.delete(listener);
   };
 }
 
@@ -73,6 +110,7 @@ export function filterAdminCatalog(
 
 /**
  * Chunked incremental sync. Skips network if last sync &lt; 60s (Dexie already hydrated).
+ * Emits catalog + sync progress after each page so POS can paint progressively.
  */
 export async function syncCatalogFromServer(opts?: {
   force?: boolean;
@@ -92,31 +130,58 @@ export async function syncCatalogFromServer(opts?: {
   let cursor: string | null = null;
   let total = 0;
   let serverTime = new Date().toISOString();
+  let pages = 0;
+
+  setSyncProgress({
+    syncing: true,
+    pagesLoaded: 0,
+    productsLoaded: 0,
+    categoriesSeen: getCategories().length,
+  });
 
   // Full replace only when cold (no since) — clear once before first page
   if (!since) {
     await posDb.products.clear();
+    rebuildMemory([]);
   }
 
-  for (;;) {
-    const page = await syncProductsAction({
-      sinceIso: since,
-      cursor,
-    });
-    serverTime = page.serverTime;
+  try {
+    for (;;) {
+      const page = await syncProductsAction({
+        sinceIso: since,
+        cursor,
+      });
+      serverTime = page.serverTime;
+      pages += 1;
 
-    if (page.products.length) {
-      await posDb.products.bulkPut(page.products);
-      total += page.products.length;
+      if (page.products.length) {
+        await posDb.products.bulkPut(page.products);
+        total += page.products.length;
+      }
+
+      await hydrateCatalogFromDexie();
+      setSyncProgress({
+        syncing: true,
+        pagesLoaded: pages,
+        productsLoaded: total || memoryProducts.length,
+        categoriesSeen: getCategories().length,
+      });
+
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
     }
 
-    if (!page.nextCursor) break;
-    cursor = page.nextCursor;
+    await posDb.syncMeta.put({ id: "catalog", catalogLastSync: serverTime });
+    await hydrateCatalogFromDexie();
+    return { count: total };
+  } finally {
+    setSyncProgress({
+      syncing: false,
+      pagesLoaded: pages,
+      productsLoaded: total || memoryProducts.length,
+      categoriesSeen: getCategories().length,
+    });
   }
-
-  await posDb.syncMeta.put({ id: "catalog", catalogLastSync: serverTime });
-  await hydrateCatalogFromDexie();
-  return { count: total };
 }
 
 /** After admin create/update/bulk — push products into Dexie + memory immediately. */
@@ -155,4 +220,9 @@ export function searchMemoryProducts(query: string, category?: string | null) {
 
 export function getCategories(): string[] {
   return Array.from(new Set(memoryProducts.map((p) => p.category))).sort();
+}
+
+export function categoryHasProducts(category: string): boolean {
+  if (category === "All") return memoryProducts.length > 0;
+  return memoryProducts.some((p) => p.category === category);
 }

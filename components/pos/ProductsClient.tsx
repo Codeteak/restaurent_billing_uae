@@ -29,6 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ListSkeleton } from "@/components/pos/PageSkeleton";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 
@@ -309,6 +310,9 @@ export function ProductsClient() {
         (stored UPPER). Missing taxRate → shop default. Max 500 rows/upload.
       </p>
 
+      {!hydrated ? (
+        <ListSkeleton rows={8} />
+      ) : (
       <div className="rounded-xl border overflow-auto">
         <table className="w-full text-sm min-w-[900px]">
           <thead className="bg-muted/50 text-left">
@@ -393,23 +397,17 @@ export function ProductsClient() {
                 </td>
               </tr>
             ))}
-            {hydrated && pageRows.length === 0 && (
+            {pageRows.length === 0 && (
               <tr>
                 <td colSpan={7} className="p-8 text-center text-muted-foreground">
                   No products match
                 </td>
               </tr>
             )}
-            {!hydrated && (
-              <tr>
-                <td colSpan={7} className="p-8 text-center text-muted-foreground">
-                  Loading local catalog…
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
       </div>
+      )}
 
       {filtered.length > PAGE_SIZE && (
         <div className="flex flex-wrap items-center gap-2 justify-between">

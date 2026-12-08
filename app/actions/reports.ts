@@ -83,11 +83,126 @@ type SlowRow = {
   category: string;
 };
 
+function buildSummary(orderRows: PayAggRow[], returnRows: RetAggRow[], start: Date, end: Date) {
+  let grossSales = 0;
+  let totalVat = 0;
+  let packagingGross = 0;
+  let packagingVat = 0;
+  let extraChargeGross = 0;
+  let extraChargeVat = 0;
+  let orderCount = 0;
+  let cardGross = 0;
+  let cashGross = 0;
+  let cardVat = 0;
+  let cashVat = 0;
+  let cardCount = 0;
+  let cashCount = 0;
+
+  for (const row of orderRows) {
+    const g = num(row.gross);
+    const v = num(row.vat);
+    const c = num(row.order_count);
+    grossSales += g;
+    totalVat += v;
+    packagingGross += num(row.pack_g);
+    packagingVat += num(row.pack_v);
+    extraChargeGross += num(row.extra_g);
+    extraChargeVat += num(row.extra_v);
+    orderCount += c;
+    if (row.paymentMethod === "CARD") {
+      cardGross += g;
+      cardVat += v;
+      cardCount += c;
+    } else {
+      cashGross += g;
+      cashVat += v;
+      cashCount += c;
+    }
+  }
+
+  let returnsTotal = 0;
+  let returnsVat = 0;
+  let returnsCount = 0;
+  let cardReturns = 0;
+  let cashReturns = 0;
+  let cardReturnsVat = 0;
+  let cashReturnsVat = 0;
+
+  for (const row of returnRows) {
+    const rt = num(row.returns_total);
+    const rv = num(row.returns_vat);
+    const rc = num(row.returns_count);
+    returnsTotal += rt;
+    returnsVat += rv;
+    returnsCount += rc;
+    packagingGross += num(row.pack_g);
+    packagingVat += num(row.pack_v);
+    extraChargeGross += num(row.extra_g);
+    extraChargeVat += num(row.extra_v);
+    if (row.paymentMethod === "CARD") {
+      cardReturns += rt;
+      cardReturnsVat += rv;
+    } else {
+      cashReturns += rt;
+      cashReturnsVat += rv;
+    }
+  }
+
+  const netSales = grossSales - returnsTotal;
+  const netVat = totalVat - returnsVat;
+  const aov = orderCount ? netSales / orderCount : 0;
+  const cardNet = cardGross - cardReturns;
+  const cashNet = cashGross - cashReturns;
+
+  return {
+    range: { start: start.toISOString(), end: end.toISOString() },
+    returnsPolicy: "return.createdAt" as const,
+    kpis: {
+      grossSales: grossSales.toFixed(2),
+      netSales: netSales.toFixed(2),
+      totalVat: netVat.toFixed(2),
+      orderCount,
+      aov: aov.toFixed(2),
+      returnsTotal: returnsTotal.toFixed(2),
+      returnsCount,
+      packagingGross: packagingGross.toFixed(2),
+      packagingVat: packagingVat.toFixed(2),
+      extraChargeGross: extraChargeGross.toFixed(2),
+      extraChargeVat: extraChargeVat.toFixed(2),
+    },
+    payments: {
+      card: {
+        count: cardCount,
+        net: cardNet.toFixed(2),
+        vat: (cardVat - cardReturnsVat).toFixed(2),
+        total: cardGross.toFixed(2),
+      },
+      cash: {
+        count: cashCount,
+        net: cashNet.toFixed(2),
+        vat: (cashVat - cashReturnsVat).toFixed(2),
+        total: cashGross.toFixed(2),
+      },
+      returns: {
+        count: returnsCount,
+        net: (-returnsTotal).toFixed(2),
+        vat: (-returnsVat).toFixed(2),
+        total: (-returnsTotal).toFixed(2),
+      },
+    },
+    reconcile: {
+      cardPlusCashGross: (cardGross + cashGross).toFixed(2),
+      equalsGross: Math.abs(cardGross + cashGross - grossSales) < 0.005,
+      cardNetPlusCashNet: (cardNet + cashNet).toFixed(2),
+      equalsNetSales: Math.abs(cardNet + cashNet - netSales) < 0.005,
+    },
+  };
+}
+
 /**
- * Sales report via SQL GROUP BY.
- * Order KPIs use Order.createdAt; return KPIs / return-line product mix use Return.createdAt.
+ * Fast core summary: KPIs + payment breakdown only (no product analytics).
  */
-export async function getSalesReportAction(input: {
+export async function getSalesSummaryAction(input: {
   preset: ReportPreset;
   from?: string;
   to?: string;
@@ -95,7 +210,7 @@ export async function getSalesReportAction(input: {
   await requireRole(["ADMIN"]);
   const { start, end } = resolveRange(input.preset, input.from, input.to);
 
-  const [orderRows, returnRows, skuRows, slowRows] = await Promise.all([
+  const [orderRows, returnRows] = await Promise.all([
     prisma.$queryRaw<PayAggRow[]>`
       SELECT o."paymentMethod",
              COUNT(*)::int AS order_count,
@@ -127,6 +242,23 @@ export async function getSalesReportAction(input: {
         AND o.status <> 'VOID'
       GROUP BY o."paymentMethod"
     `,
+  ]);
+
+  return buildSummary(orderRows, returnRows, start, end);
+}
+
+/**
+ * Heavy product-level analytics — call only when the user opens Product Analytics.
+ */
+export async function getProductAnalyticsAction(input: {
+  preset: ReportPreset;
+  from?: string;
+  to?: string;
+}) {
+  await requireRole(["ADMIN"]);
+  const { start, end } = resolveRange(input.preset, input.from, input.to);
+
+  const [skuRows, slowRows] = await Promise.all([
     prisma.$queryRaw<SkuAggRow[]>`
       WITH sold AS (
         SELECT oi.sku,
@@ -191,77 +323,6 @@ export async function getSalesReportAction(input: {
     `,
   ]);
 
-  let grossSales = 0;
-  let totalVat = 0;
-  let packagingGross = 0;
-  let packagingVat = 0;
-  let extraChargeGross = 0;
-  let extraChargeVat = 0;
-  let orderCount = 0;
-  let cardGross = 0;
-  let cashGross = 0;
-  let cardVat = 0;
-  let cashVat = 0;
-  let cardCount = 0;
-  let cashCount = 0;
-
-  for (const row of orderRows) {
-    const g = num(row.gross);
-    const v = num(row.vat);
-    const c = num(row.order_count);
-    grossSales += g;
-    totalVat += v;
-    packagingGross += num(row.pack_g);
-    packagingVat += num(row.pack_v);
-    extraChargeGross += num(row.extra_g);
-    extraChargeVat += num(row.extra_v);
-    orderCount += c;
-    if (row.paymentMethod === "CARD") {
-      cardGross += g;
-      cardVat += v;
-      cardCount += c;
-    } else {
-      cashGross += g;
-      cashVat += v;
-      cashCount += c;
-    }
-  }
-
-  let returnsTotal = 0;
-  let returnsVat = 0;
-  let returnsCount = 0;
-  let cardReturns = 0;
-  let cashReturns = 0;
-  let cardReturnsVat = 0;
-  let cashReturnsVat = 0;
-
-  for (const row of returnRows) {
-    const rt = num(row.returns_total);
-    const rv = num(row.returns_vat);
-    const rc = num(row.returns_count);
-    returnsTotal += rt;
-    returnsVat += rv;
-    returnsCount += rc;
-    // Signed refunds already on Return rows
-    packagingGross += num(row.pack_g);
-    packagingVat += num(row.pack_v);
-    extraChargeGross += num(row.extra_g);
-    extraChargeVat += num(row.extra_v);
-    if (row.paymentMethod === "CARD") {
-      cardReturns += rt;
-      cardReturnsVat += rv;
-    } else {
-      cashReturns += rt;
-      cashReturnsVat += rv;
-    }
-  }
-
-  const netSales = grossSales - returnsTotal;
-  const netVat = totalVat - returnsVat;
-  const aov = orderCount ? netSales / orderCount : 0;
-  const cardNet = cardGross - cardReturns;
-  const cashNet = cashGross - cashReturns;
-
   const productRows = skuRows.map((p) => ({
     sku: p.sku,
     name: p.name || p.sku,
@@ -293,47 +354,20 @@ export async function getSalesReportAction(input: {
 
   return {
     range: { start: start.toISOString(), end: end.toISOString() },
-    returnsPolicy: "return.createdAt" as const,
-    kpis: {
-      grossSales: grossSales.toFixed(2),
-      netSales: netSales.toFixed(2),
-      totalVat: netVat.toFixed(2),
-      orderCount,
-      aov: aov.toFixed(2),
-      returnsTotal: returnsTotal.toFixed(2),
-      returnsCount,
-      packagingGross: packagingGross.toFixed(2),
-      packagingVat: packagingVat.toFixed(2),
-      extraChargeGross: extraChargeGross.toFixed(2),
-      extraChargeVat: extraChargeVat.toFixed(2),
-    },
-    payments: {
-      card: {
-        count: cardCount,
-        net: cardNet.toFixed(2),
-        vat: (cardVat - cardReturnsVat).toFixed(2),
-        total: cardGross.toFixed(2),
-      },
-      cash: {
-        count: cashCount,
-        net: cashNet.toFixed(2),
-        vat: (cashVat - cashReturnsVat).toFixed(2),
-        total: cashGross.toFixed(2),
-      },
-      returns: {
-        count: returnsCount,
-        net: (-returnsTotal).toFixed(2),
-        vat: (-returnsVat).toFixed(2),
-        total: (-returnsTotal).toFixed(2),
-      },
-    },
-    reconcile: {
-      cardPlusCashGross: (cardGross + cashGross).toFixed(2),
-      equalsGross: Math.abs(cardGross + cashGross - grossSales) < 0.005,
-      cardNetPlusCashNet: (cardNet + cashNet).toFixed(2),
-      equalsNetSales: Math.abs(cardNet + cashNet - netSales) < 0.005,
-    },
     products,
     slowMovers,
   };
+}
+
+/** @deprecated Prefer getSalesSummaryAction + getProductAnalyticsAction */
+export async function getSalesReportAction(input: {
+  preset: ReportPreset;
+  from?: string;
+  to?: string;
+}) {
+  const [summary, analytics] = await Promise.all([
+    getSalesSummaryAction(input),
+    getProductAnalyticsAction(input),
+  ]);
+  return { ...summary, ...analytics };
 }

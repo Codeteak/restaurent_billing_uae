@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
-import { getSalesReportAction, type ReportPreset } from "@/app/actions/reports";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import {
+  getProductAnalyticsAction,
+  getSalesSummaryAction,
+  type ReportPreset,
+} from "@/app/actions/reports";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
 import { formatCurrency } from "@/lib/utils";
@@ -9,9 +13,11 @@ import { dubaiYmd, formatDubai } from "@/lib/timezone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ListSkeleton } from "@/components/pos/PageSkeleton";
 import { toast } from "sonner";
 
-type Report = Awaited<ReturnType<typeof getSalesReportAction>>;
+type Summary = Awaited<ReturnType<typeof getSalesSummaryAction>>;
+type Analytics = Awaited<ReturnType<typeof getProductAnalyticsAction>>;
 
 const presets: { id: ReportPreset; label: string }[] = [
   { id: "today", label: "Today" },
@@ -21,65 +27,113 @@ const presets: { id: ReportPreset; label: string }[] = [
   { id: "custom", label: "Custom" },
 ];
 
+type Tab = "overview" | "products";
+
+function rangeKey(p: ReportPreset, from: string, to: string) {
+  return `${p}:${from}:${to}`;
+}
+
 export function ReportsClient() {
   const { settings } = useShopSettings();
   const [preset, setPreset] = useState<ReportPreset>("today");
   const [from, setFrom] = useState(() => dubaiYmd());
   const [to, setTo] = useState(() => dubaiYmd());
+  const [tab, setTab] = useState<Tab>("overview");
   const [mode, setMode] = useState<"top" | "slow">("top");
-  const [report, setReport] = useState<Report | null>(null);
-  const [pending, start] = useTransition();
-  const reqSeq = useRef(0);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [analyticsByRange, setAnalyticsByRange] = useState<Record<string, Analytics>>({});
+  const [pendingSummary, startSummary] = useTransition();
+  const [pendingAnalytics, startAnalytics] = useTransition();
+  const summarySeq = useRef(0);
+  const analyticsSeq = useRef(0);
+  const activeKey = useMemo(() => rangeKey(preset, from, to), [preset, from, to]);
+  const analytics = analyticsByRange[activeKey] ?? null;
 
-  const load = (p: ReportPreset, range?: { from?: string; to?: string }) => {
-    const seq = ++reqSeq.current;
-    start(async () => {
+  const loadSummary = (p: ReportPreset, range?: { from?: string; to?: string }) => {
+    const seq = ++summarySeq.current;
+    const nextFrom = range?.from ?? from;
+    const nextTo = range?.to ?? to;
+    startSummary(async () => {
       try {
-        const data = await getSalesReportAction({
+        const data = await getSalesSummaryAction({
           preset: p,
-          from: range?.from ?? (from || undefined),
-          to: range?.to ?? (to || undefined),
+          from: nextFrom || undefined,
+          to: nextTo || undefined,
         });
-        if (seq !== reqSeq.current) return;
-        setReport(data);
+        if (seq !== summarySeq.current) return;
+        setSummary(data);
       } catch {
-        if (seq === reqSeq.current) {
+        if (seq === summarySeq.current) {
           toast.error("Failed to load report (check login/DB)");
         }
       }
     });
   };
 
+  const loadAnalytics = (p: ReportPreset, range?: { from?: string; to?: string }) => {
+    const nextFrom = range?.from ?? from;
+    const nextTo = range?.to ?? to;
+    const key = rangeKey(p, nextFrom, nextTo);
+    if (analyticsByRange[key]) return;
+    const seq = ++analyticsSeq.current;
+    startAnalytics(async () => {
+      try {
+        const data = await getProductAnalyticsAction({
+          preset: p,
+          from: nextFrom || undefined,
+          to: nextTo || undefined,
+        });
+        if (seq !== analyticsSeq.current) return;
+        setAnalyticsByRange((prev) => ({ ...prev, [key]: data }));
+      } catch {
+        if (seq === analyticsSeq.current) {
+          toast.error("Failed to load product analytics");
+        }
+      }
+    });
+  };
+
   useEffect(() => {
-    load("today");
+    loadSummary("today");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (tab === "products") {
+      loadAnalytics(preset, { from, to });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, activeKey]);
+
   const exportCsv = () => {
-    if (!report) return;
-    const rows = [
+    if (!summary) return;
+    const rows: (string | number)[][] = [
       ["Metric", "Value"],
-      ["Gross Sales", report.kpis.grossSales],
-      ["Net Sales", report.kpis.netSales],
-      ["VAT", report.kpis.totalVat],
-      ["Packaging Gross", report.kpis.packagingGross],
-      ["Packaging VAT", report.kpis.packagingVat],
-      ["Extra Gross", report.kpis.extraChargeGross],
-      ["Extra VAT", report.kpis.extraChargeVat],
-      [],
-      ["SKU", "Name", "Name AR", "Category", "Units", "Gross", "VAT", "Net", "Share %"],
-      ...report.products.map((p) => [
-        p.sku,
-        p.name,
-        p.nameAlt || "",
-        p.category,
-        p.units,
-        p.gross.toFixed(2),
-        p.vat.toFixed(2),
-        p.net.toFixed(2),
-        p.sharePct.toFixed(2),
-      ]),
+      ["Gross Sales", summary.kpis.grossSales],
+      ["Net Sales", summary.kpis.netSales],
+      ["VAT", summary.kpis.totalVat],
+      ["Packaging Gross", summary.kpis.packagingGross],
+      ["Packaging VAT", summary.kpis.packagingVat],
+      ["Extra Gross", summary.kpis.extraChargeGross],
+      ["Extra VAT", summary.kpis.extraChargeVat],
     ];
+    if (analytics) {
+      rows.push(
+        [],
+        ["SKU", "Name", "Name AR", "Category", "Units", "Gross", "VAT", "Net", "Share %"],
+        ...analytics.products.map((p) => [
+          p.sku,
+          p.name,
+          p.nameAlt || "",
+          p.category,
+          p.units,
+          p.gross.toFixed(2),
+          p.vat.toFixed(2),
+          p.net.toFixed(2),
+          p.sharePct.toFixed(2),
+        ])
+      );
+    }
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -91,27 +145,27 @@ export function ReportsClient() {
   };
 
   const printZ = () => {
-    if (!report || !settings) return;
+    if (!summary || !settings) return;
     const lines = [
       settings.shopName,
       settings.shopNameAr,
       "END OF DAY Z-REPORT",
       ...(settings.trn?.trim() ? [`TRN: ${settings.trn.trim()}`] : []),
-      `${formatDubai(new Date(report.range.start))} → ${formatDubai(new Date(report.range.end))}`,
+      `${formatDubai(new Date(summary.range.start))} → ${formatDubai(new Date(summary.range.end))}`,
       "Returns by return date",
       "--------------------------------",
-      `Gross Sales: ${report.kpis.grossSales}`,
-      `Net Sales:   ${report.kpis.netSales}`,
-      `VAT:         ${report.kpis.totalVat}`,
-      `Orders:      ${report.kpis.orderCount}`,
-      `AOV:         ${report.kpis.aov}`,
-      `Returns:     ${report.kpis.returnsTotal} (${report.kpis.returnsCount})`,
-      `Packaging:   ${report.kpis.packagingGross} (VAT ${report.kpis.packagingVat})`,
-      `Extra:       ${report.kpis.extraChargeGross} (VAT ${report.kpis.extraChargeVat})`,
+      `Gross Sales: ${summary.kpis.grossSales}`,
+      `Net Sales:   ${summary.kpis.netSales}`,
+      `VAT:         ${summary.kpis.totalVat}`,
+      `Orders:      ${summary.kpis.orderCount}`,
+      `AOV:         ${summary.kpis.aov}`,
+      `Returns:     ${summary.kpis.returnsTotal} (${summary.kpis.returnsCount})`,
+      `Packaging:   ${summary.kpis.packagingGross} (VAT ${summary.kpis.packagingVat})`,
+      `Extra:       ${summary.kpis.extraChargeGross} (VAT ${summary.kpis.extraChargeVat})`,
       "--------------------------------",
-      `CARD  ${report.payments.card.count}  ${report.payments.card.total}`,
-      `CASH  ${report.payments.cash.count}  ${report.payments.cash.total}`,
-      `RETS  ${report.payments.returns.count}  ${report.payments.returns.total}`,
+      `CARD  ${summary.payments.card.count}  ${summary.payments.card.total}`,
+      `CASH  ${summary.payments.cash.count}  ${summary.payments.cash.total}`,
+      `RETS  ${summary.payments.returns.count}  ${summary.payments.returns.total}`,
       "--------------------------------",
       "Thank you",
     ];
@@ -124,7 +178,7 @@ export function ReportsClient() {
     ]);
   };
 
-  const productRows = mode === "top" ? report?.products || [] : report?.slowMovers || [];
+  const productRows = mode === "top" ? analytics?.products || [] : analytics?.slowMovers || [];
 
   return (
     <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1 pb-4">
@@ -136,10 +190,11 @@ export function ReportsClient() {
               key={p.id}
               variant={preset === p.id ? "default" : "outline"}
               className="h-11"
-              disabled={pending}
+              disabled={pendingSummary}
               onClick={() => {
                 setPreset(p.id);
-                if (p.id !== "custom") load(p.id);
+                setTab("overview");
+                if (p.id !== "custom") loadSummary(p.id);
               }}
             >
               {p.label}
@@ -160,8 +215,11 @@ export function ReportsClient() {
           </div>
           <Button
             className="h-11"
-            onClick={() => load("custom", { from, to })}
-            disabled={pending}
+            onClick={() => {
+              setTab("overview");
+              loadSummary("custom", { from, to });
+            }}
+            disabled={pendingSummary}
           >
             Apply
           </Button>
@@ -170,21 +228,56 @@ export function ReportsClient() {
 
       <p className="text-xs text-muted-foreground">
         Returns counted by return date (Asia/Dubai). Order sales by order date.
-        {pending ? " · Loading…" : ""}
       </p>
 
-      {report && (
-        <>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant={tab === "overview" ? "default" : "outline"}
+          className="h-11"
+          onClick={() => setTab("overview")}
+        >
+          Overview & Payments
+        </Button>
+        <Button
+          type="button"
+          variant={tab === "products" ? "default" : "outline"}
+          className="h-11"
+          onClick={() => setTab("products")}
+        >
+          Product Sales & Detailed Analytics
+        </Button>
+      </div>
+
+      {!summary ? (
+        <div className="space-y-4 animate-pulse" role="status" aria-busy="true" aria-label="Loading report">
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="h-24 rounded-xl border bg-muted/50" aria-hidden />
+            ))}
+          </div>
+          <ListSkeleton rows={4} />
+        </div>
+      ) : null}
+
+      {summary && tab === "overview" && (
+        <>
+          <div
+            className={
+              pendingSummary
+                ? "opacity-60 pointer-events-none transition-opacity grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
+                : "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
+            }
+          >
             {[
-              ["Gross Sales", report.kpis.grossSales],
-              ["Net Sales", report.kpis.netSales],
-              ["VAT Collected", report.kpis.totalVat],
-              ["Orders", String(report.kpis.orderCount)],
-              ["Avg Order", report.kpis.aov],
-              ["Returns", report.kpis.returnsTotal],
-              ["Packaging", report.kpis.packagingGross],
-              ["Extra charges", report.kpis.extraChargeGross],
+              ["Gross Sales", summary.kpis.grossSales],
+              ["Net Sales", summary.kpis.netSales],
+              ["VAT Collected", summary.kpis.totalVat],
+              ["Orders", String(summary.kpis.orderCount)],
+              ["Avg Order", summary.kpis.aov],
+              ["Returns", summary.kpis.returnsTotal],
+              ["Packaging", summary.kpis.packagingGross],
+              ["Extra charges", summary.kpis.extraChargeGross],
             ].map(([label, value]) => (
               <Card key={label}>
                 <CardHeader className="pb-2">
@@ -214,21 +307,21 @@ export function ReportsClient() {
                 <tbody>
                   <tr className="border-t">
                     <td className="p-2">Card</td>
-                    <td className="p-2">{report.payments.card.count}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.card.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.card.total))}</td>
+                    <td className="p-2">{summary.payments.card.count}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.card.vat))}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.card.total))}</td>
                   </tr>
                   <tr className="border-t">
                     <td className="p-2">Cash</td>
-                    <td className="p-2">{report.payments.cash.count}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.cash.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.cash.total))}</td>
+                    <td className="p-2">{summary.payments.cash.count}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.cash.vat))}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.cash.total))}</td>
                   </tr>
                   <tr className="border-t">
                     <td className="p-2">Returns</td>
-                    <td className="p-2">{report.payments.returns.count}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.returns.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(report.payments.returns.total))}</td>
+                    <td className="p-2">{summary.payments.returns.count}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.returns.vat))}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.returns.total))}</td>
                   </tr>
                 </tbody>
               </table>
@@ -236,25 +329,41 @@ export function ReportsClient() {
                 <div className="rounded-lg bg-blue-50 p-3">
                   Card
                   <div className="text-lg font-semibold">
-                    {formatCurrency(Number(report.payments.card.total))}
+                    {formatCurrency(Number(summary.payments.card.total))}
                   </div>
                 </div>
                 <div className="rounded-lg bg-amber-50 p-3">
                   Cash
                   <div className="text-lg font-semibold">
-                    {formatCurrency(Number(report.payments.cash.total))}
+                    {formatCurrency(Number(summary.payments.cash.total))}
                   </div>
                 </div>
                 <div className="rounded-lg bg-rose-50 p-3">
                   Returns
                   <div className="text-lg font-semibold">
-                    {formatCurrency(Number(report.payments.returns.total))}
+                    {formatCurrency(Number(summary.payments.returns.total))}
                   </div>
                 </div>
               </div>
             </CardContent>
           </Card>
 
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" className="h-11" onClick={exportCsv}>
+              Export CSV
+            </Button>
+            <Button variant="outline" className="h-11" onClick={printZ} disabled={!settings}>
+              Print 80mm Z-Report
+            </Button>
+            <Button type="button" className="h-11" variant="outline" onClick={() => setTab("products")}>
+              View Product Sales & Detailed Analytics
+            </Button>
+          </div>
+        </>
+      )}
+
+      {summary && tab === "products" && (
+        <>
           <div className="flex flex-wrap gap-2">
             <Button
               variant={mode === "top" ? "default" : "outline"}
@@ -270,49 +379,57 @@ export function ReportsClient() {
             >
               Zero / Slow Movers
             </Button>
-            <Button variant="secondary" className="h-11" onClick={exportCsv}>
+            <Button variant="secondary" className="h-11" onClick={exportCsv} disabled={!analytics}>
               Export CSV
-            </Button>
-            <Button variant="outline" className="h-11" onClick={printZ} disabled={!settings}>
-              Print 80mm Z-Report
             </Button>
           </div>
 
-          <div className="rounded-xl border overflow-auto">
-            <table className="w-full text-sm min-w-[800px]">
-              <thead className="bg-muted/50 text-left">
-                <tr>
-                  <th className="p-3">Product</th>
-                  <th className="p-3">Category</th>
-                  <th className="p-3">Units</th>
-                  <th className="p-3">Gross</th>
-                  <th className="p-3">VAT</th>
-                  <th className="p-3">Net</th>
-                  <th className="p-3">Share %</th>
-                </tr>
-              </thead>
-              <tbody>
-                {productRows.map((p) => (
-                  <tr key={p.sku} className="border-t">
-                    <td className="p-3">
-                      <div>{p.name}</div>
-                      {p.nameAlt && (
-                        <div className="text-xs text-muted-foreground" dir="rtl">
-                          {p.nameAlt}
-                        </div>
-                      )}
-                    </td>
-                    <td className="p-3">{p.category}</td>
-                    <td className="p-3">{p.units}</td>
-                    <td className="p-3">{formatCurrency(p.gross)}</td>
-                    <td className="p-3">{formatCurrency(p.vat)}</td>
-                    <td className="p-3">{formatCurrency(p.net)}</td>
-                    <td className="p-3">{p.sharePct.toFixed(1)}%</td>
+          {!analytics || pendingAnalytics ? (
+            <ListSkeleton rows={8} />
+          ) : (
+            <div className="rounded-xl border overflow-auto">
+              <table className="w-full text-sm min-w-[800px]">
+                <thead className="bg-muted/50 text-left">
+                  <tr>
+                    <th className="p-3">Product</th>
+                    <th className="p-3">Category</th>
+                    <th className="p-3">Units</th>
+                    <th className="p-3">Gross</th>
+                    <th className="p-3">VAT</th>
+                    <th className="p-3">Net</th>
+                    <th className="p-3">Share %</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {productRows.map((p) => (
+                    <tr key={p.sku} className="border-t">
+                      <td className="p-3">
+                        <div>{p.name}</div>
+                        {p.nameAlt && (
+                          <div className="text-xs text-muted-foreground" dir="rtl">
+                            {p.nameAlt}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3">{p.category}</td>
+                      <td className="p-3">{p.units}</td>
+                      <td className="p-3">{formatCurrency(p.gross)}</td>
+                      <td className="p-3">{formatCurrency(p.vat)}</td>
+                      <td className="p-3">{formatCurrency(p.net)}</td>
+                      <td className="p-3">{p.sharePct.toFixed(1)}%</td>
+                    </tr>
+                  ))}
+                  {productRows.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                        No product rows for this range
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
     </div>

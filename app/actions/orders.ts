@@ -747,7 +747,46 @@ export async function getOrderAction(id: string) {
   await requireSession();
   const order = await prisma.order.findUnique({
     where: { id },
-    include: { items: true, createdBy: { select: { name: true } } },
+    select: {
+      id: true,
+      orderNumber: true,
+      tokenNumber: true,
+      status: true,
+      paymentMethod: true,
+      customerName: true,
+      customerPhone: true,
+      kitchenNotes: true,
+      packagingGross: true,
+      packagingBaseExclTax: true,
+      packagingTax: true,
+      extraChargeGross: true,
+      extraChargeLabel: true,
+      extraChargeBaseExclTax: true,
+      extraChargeTax: true,
+      subtotalExclTax: true,
+      totalTax: true,
+      grandTotal: true,
+      createdAt: true,
+      updatedAt: true,
+      createdBy: { select: { name: true } },
+      items: {
+        select: {
+          id: true,
+          productId: true,
+          sku: true,
+          name: true,
+          nameAlt: true,
+          unitPrice: true,
+          taxRate: true,
+          taxInclusive: true,
+          qty: true,
+          lineBaseExclTax: true,
+          lineTax: true,
+          lineTotal: true,
+        },
+        orderBy: { id: "asc" },
+      },
+    },
   });
   if (!order) return null;
   const returnedMap = await returnedQtyByOrderItem(order.id);
@@ -804,6 +843,7 @@ export async function listOrdersAction(opts: {
       packagingGross: true,
       extraChargeGross: true,
       extraChargeLabel: true,
+      totalTax: true,
       grandTotal: true,
       createdAt: true,
     },
@@ -822,6 +862,7 @@ export async function listOrdersAction(opts: {
     packagingGross: decimalToString(o.packagingGross),
     extraChargeGross: decimalToString(o.extraChargeGross),
     extraChargeLabel: o.extraChargeLabel,
+    totalTax: decimalToString(o.totalTax),
     grandTotal: decimalToString(o.grandTotal),
     createdAt: o.createdAt.toISOString(),
   }));

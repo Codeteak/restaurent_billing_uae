@@ -1,6 +1,7 @@
 "use server";
 
 import { cache } from "react";
+import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { prisma } from "@/lib/db/prisma";
 import { requireRole, requireSession } from "@/lib/auth/session";
 import { settingsSchema } from "@/lib/validation";
@@ -8,6 +9,8 @@ import { sanitizeText, sanitizePhone, sanitizeMultiline } from "@/lib/sanitize";
 import { decimalToNumber } from "@/lib/money";
 import type { PrintMode, ShopSettingsDTO } from "@/lib/types";
 import type { PrintMode as PrismaPrintMode } from "@prisma/client";
+
+const SHOP_SETTINGS_TAG = "shop-settings";
 
 function mapSettings(row: {
   id: string;
@@ -35,6 +38,21 @@ function mapSettings(row: {
   };
 }
 
+async function loadShopSettingsRow(): Promise<ShopSettingsDTO> {
+  const row =
+    (await prisma.shopSettings.findUnique({ where: { id: "default" } })) ??
+    (await prisma.shopSettings.create({
+      data: { id: "default" },
+    }));
+  return mapSettings(row);
+}
+
+const getCachedShopSettings = unstable_cache(
+  async () => loadShopSettingsRow(),
+  ["shop-settings-default"],
+  { tags: [SHOP_SETTINGS_TAG], revalidate: 60 }
+);
+
 export const getShopSettingsAction = cache(async (): Promise<ShopSettingsDTO | null> => {
   try {
     await requireSession();
@@ -42,12 +60,7 @@ export const getShopSettingsAction = cache(async (): Promise<ShopSettingsDTO | n
     return null;
   }
   try {
-    const row =
-      (await prisma.shopSettings.findUnique({ where: { id: "default" } })) ??
-      (await prisma.shopSettings.create({
-        data: { id: "default" },
-      }));
-    return mapSettings(row);
+    return await getCachedShopSettings();
   } catch {
     return null;
   }
@@ -55,22 +68,35 @@ export const getShopSettingsAction = cache(async (): Promise<ShopSettingsDTO | n
 
 export async function updateShopSettingsAction(input: unknown) {
   const user = await requireRole(["ADMIN"]);
-  const parsed = settingsSchema.safeParse(input);
+  const parsed = settingsSchema.safeParse({
+    ...(typeof input === "object" && input ? input : {}),
+    currency: "AED",
+  });
   if (!parsed.success) {
     return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid settings" };
   }
 
   const data = {
     shopName: sanitizeText(parsed.data.shopName, 120),
-    shopNameAr: sanitizeText(parsed.data.shopNameAr || "", 120),
+    shopNameAr: sanitizeText(parsed.data.shopNameAr ?? "", 120),
     address: sanitizeMultiline(parsed.data.address, 300),
     phone: sanitizePhone(parsed.data.phone),
-    trn: sanitizeText(parsed.data.trn || "", 30),
+    trn: sanitizeText(parsed.data.trn ?? "", 30),
     defaultTaxRate: parsed.data.defaultTaxRate,
     currency: "AED" as const,
     paperWidth: parsed.data.paperWidth,
     printMode: parsed.data.printMode as PrintMode as PrismaPrintMode,
   };
+
+  if (!data.shopName.trim()) {
+    return { ok: false as const, error: "Shop name is required" };
+  }
+  if (!data.address.trim()) {
+    return { ok: false as const, error: "Address is required" };
+  }
+  if (!data.phone.trim()) {
+    return { ok: false as const, error: "Phone is required" };
+  }
 
   const before = await prisma.shopSettings.findUnique({ where: { id: "default" } });
   const row = await prisma.shopSettings.upsert({
@@ -90,5 +116,11 @@ export async function updateShopSettingsAction(input: unknown) {
     },
   });
 
-  return { ok: true as const, settings: mapSettings(row) };
+  const settings = mapSettings(row);
+  revalidateTag(SHOP_SETTINGS_TAG, "max");
+  revalidatePath("/", "layout");
+  revalidatePath("/settings");
+  revalidatePath("/pos");
+
+  return { ok: true as const, settings };
 }
