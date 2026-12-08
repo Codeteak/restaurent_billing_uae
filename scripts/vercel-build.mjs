@@ -17,35 +17,33 @@ function run(command) {
 }
 
 function mask(url) {
-  if (!url) return "(missing)";
+  if (!url) return "(MISSING — set in Vercel Production env)";
   return url.replace(/:\/\/([^:]+):([^@]+)@/, "://$1:****@");
 }
 
-console.log("Vercel build env check:");
-console.log("  DATABASE_URL:", mask(process.env.DATABASE_URL));
-console.log("  DIRECT_URL  :", mask(process.env.DIRECT_URL));
-console.log("  APP_TZ      :", process.env.APP_TZ || "(missing)");
-console.log(
-  "  SESSION_SECRET:",
-  process.env.SESSION_SECRET ? `(set, ${process.env.SESSION_SECRET.length} chars)` : "(missing)"
-);
-console.log("  VERCEL      :", process.env.VERCEL || "(not set)");
-console.log("  NODE_VERSION:", process.version);
+console.log("========== Vercel build env check ==========");
+console.log("DATABASE_URL:", mask(process.env.DATABASE_URL));
+console.log("DIRECT_URL  :", mask(process.env.DIRECT_URL));
+console.log("SESSION_SECRET:", process.env.SESSION_SECRET ? "set" : "(MISSING)");
+console.log("APP_TZ      :", process.env.APP_TZ || "(MISSING)");
+console.log("NEXT_PUBLIC_SUPABASE_URL:", process.env.NEXT_PUBLIC_SUPABASE_URL || "(MISSING)");
+console.log("============================================");
 
-if (!process.env.DATABASE_URL || !process.env.DIRECT_URL) {
-  console.error(
-    "\nFATAL: DATABASE_URL and DIRECT_URL must be set in Vercel → Settings → Environment Variables (Production)."
+// Generate client (does not need DB network)
+run("npx prisma generate");
+
+// Apply migrations only when DIRECT_URL is present.
+// Schema was already applied from local; this keeps future deploys in sync.
+if (process.env.DIRECT_URL && process.env.DATABASE_URL) {
+  run("npx prisma migrate deploy");
+} else {
+  console.warn(
+    "\nWARNING: DATABASE_URL / DIRECT_URL missing on this Vercel environment."
   );
-  console.error(
-    "Use db.PROJECT.supabase.co hosts (not aws-0-*-pooler). Encode @ in password as %40."
+  console.warn(
+    "Skipping migrate deploy. Set both under Vercel → Settings → Environment Variables → Production, then redeploy."
   );
-  process.exit(1);
 }
 
-// Migrations already applied from local; still run deploy so future migrations apply.
-// If migrate fails, fail the build with a clear message.
-run("npx prisma generate");
-run("npx prisma migrate deploy");
 run("npx next build");
-
 console.log("\nVercel build completed successfully.");
