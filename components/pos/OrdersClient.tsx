@@ -226,31 +226,42 @@ export function OrdersClient() {
     setTo(customTo);
   };
 
-  const fetchDetail = useCallback(async (id: string, opts?: { force?: boolean }) => {
+  const fetchDetail = useCallback(async (id: string, opts?: { force?: boolean; background?: boolean }) => {
     const seq = ++detailReqSeq.current;
-    if (!opts?.force) {
-      const cached = getCachedOrderDetail(id);
-      if (cached) {
-        setSelected(cached);
-        const qty: Record<string, number> = {};
-        cached.items.forEach((i) => {
-          qty[i.id] = 0;
-        });
-        setReturnQty(qty);
-        setDetailLoading(false);
-        setDetailError(null);
-        setOpeningId(null);
-        return;
-      }
+    const cached = !opts?.force ? getCachedOrderDetail(id) : null;
+    if (cached && opts?.background) {
+      setSelected(cached);
+      const qty: Record<string, number> = {};
+      cached.items.forEach((i) => {
+        qty[i.id] = 0;
+      });
+      setReturnQty(qty);
+      setDetailLoading(false);
+      setDetailError(null);
+      setOpeningId(null);
+    } else if (cached && !opts?.force) {
+      setSelected(cached);
+      const qty: Record<string, number> = {};
+      cached.items.forEach((i) => {
+        qty[i.id] = 0;
+      });
+      setReturnQty(qty);
+      setDetailLoading(false);
+      setDetailError(null);
+      setOpeningId(null);
+      // Stale-while-revalidate: refresh in background without loading flash
+      void fetchDetail(id, { background: true, force: true });
+      return;
+    } else if (!opts?.background) {
+      setDetailLoading(true);
+      setDetailError(null);
+      setOpeningId(id);
     }
-    setDetailLoading(true);
-    setDetailError(null);
-    setOpeningId(id);
     try {
       const order = await getOrderAction(id);
       if (seq !== detailReqSeq.current) return;
       if (!order) {
-        setDetailError("Order not found");
+        if (!opts?.background) setDetailError("Order not found");
         return;
       }
       setCachedOrderDetail(order);
@@ -262,7 +273,7 @@ export function OrdersClient() {
       setReturnQty(qty);
       setDetailError(null);
     } catch {
-      if (seq === detailReqSeq.current) {
+      if (seq === detailReqSeq.current && !opts?.background) {
         setDetailError("Failed to load order details");
       }
     } finally {
@@ -285,6 +296,8 @@ export function OrdersClient() {
       setDetailLoading(false);
       setDetailError(null);
       setOpeningId(null);
+      // Instant paint from cache, then revalidate
+      void fetchDetail(row.id, { background: true, force: true });
       return;
     }
     setReturnQty({});
@@ -654,7 +667,13 @@ export function OrdersClient() {
                 <Button
                   className="h-11 w-full"
                   variant="destructive"
-                  disabled={detailLoading || !!detailError || selected.status === "VOID"}
+                  disabled={
+                    detailLoading ||
+                    !!detailError ||
+                    selected.status === "VOID" ||
+                    selected.status === "RETURNED" ||
+                    selected.status === "PARTIALLY_RETURNED"
+                  }
                   onClick={() => setVoidOpen(true)}
                 >
                   Void Order
@@ -665,54 +684,157 @@ export function OrdersClient() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={returnOpen} onOpenChange={setReturnOpen}>
+      <Dialog
+        open={returnOpen}
+        onOpenChange={(open) => {
+          setReturnOpen(open);
+          if (open && selected) {
+            // Reset qty map so each line starts at 0 (including remainingQty === 1)
+            const next: Record<string, number> = {};
+            for (const i of selected.items) next[i.id] = 0;
+            setReturnQty(next);
+            setReason("");
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Process Return</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                className="h-9"
+                disabled={
+                  !selected?.items.some((i) => {
+                    const rem =
+                      i.remainingQty ?? Math.max(0, i.qty - (i.returnedQty || 0));
+                    return rem > 0;
+                  })
+                }
+                onClick={() => {
+                  if (!selected) return;
+                  const next: Record<string, number> = {};
+                  for (const i of selected.items) {
+                    const rem =
+                      i.remainingQty ?? Math.max(0, i.qty - (i.returnedQty || 0));
+                    next[i.id] = rem;
+                  }
+                  setReturnQty(next);
+                }}
+              >
+                Return Full Order
+              </Button>
+            </div>
             {selected?.items.map((i) => {
-              const remaining = i.remainingQty ?? Math.max(0, i.qty - (i.returnedQty || 0));
+              const remaining =
+                i.remainingQty ?? Math.max(0, i.qty - (i.returnedQty || 0));
+              const qty = returnQty[i.id] ?? 0;
               return (
                 <div key={i.id} className="flex items-center justify-between gap-2">
-                  <div className="text-sm flex-1">
+                  <div className="text-sm flex-1 min-w-0">
                     {i.name}{" "}
                     <span className="text-muted-foreground">
                       (remaining {remaining}
                       {(i.returnedQty || 0) > 0 ? `, returned ${i.returnedQty}` : ""})
                     </span>
                   </div>
-                  <Input
-                    type="number"
-                    min={0}
-                    max={remaining}
-                    className="h-11 w-24"
-                    disabled={remaining <= 0}
-                    value={returnQty[i.id] ?? 0}
-                    onChange={(e) =>
-                      setReturnQty((prev) => ({
-                        ...prev,
-                        [i.id]: Math.min(remaining, Math.max(0, Number(e.target.value) || 0)),
-                      }))
-                    }
-                  />
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 w-11 p-0"
+                      disabled={remaining <= 0 || qty <= 0 || pending}
+                      aria-label={`Decrease return qty for ${i.name}`}
+                      onClick={() =>
+                        setReturnQty((prev) => ({
+                          ...prev,
+                          [i.id]: Math.max(0, (prev[i.id] ?? 0) - 1),
+                        }))
+                      }
+                    >
+                      −
+                    </Button>
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={remaining}
+                      className="h-11 w-16 text-center"
+                      disabled={remaining <= 0}
+                      value={qty}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "") {
+                          setReturnQty((prev) => ({ ...prev, [i.id]: 0 }));
+                          return;
+                        }
+                        const n = Math.floor(Number(raw));
+                        if (!Number.isFinite(n)) return;
+                        setReturnQty((prev) => ({
+                          ...prev,
+                          [i.id]: Math.min(remaining, Math.max(0, n)),
+                        }));
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 w-11 p-0"
+                      disabled={remaining <= 0 || qty >= remaining || pending}
+                      aria-label={`Increase return qty for ${i.name}`}
+                      onClick={() =>
+                        setReturnQty((prev) => ({
+                          ...prev,
+                          [i.id]: Math.min(remaining, (prev[i.id] ?? 0) + 1),
+                        }))
+                      }
+                    >
+                      +
+                    </Button>
+                  </div>
                 </div>
               );
             })}
-            <Textarea
-              placeholder="Return reason (required)"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
+            <div className="space-y-2">
+              <label className="text-sm font-medium" htmlFor="return-reason">
+                Return Reason (Optional)
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {["Wrong item", "Customer cancelled", "Quality issue"].map((chip) => (
+                  <Button
+                    key={chip}
+                    type="button"
+                    variant="secondary"
+                    className="h-8 text-xs"
+                    onClick={() => setReason(chip)}
+                  >
+                    {chip}
+                  </Button>
+                ))}
+              </div>
+              <Textarea
+                id="return-reason"
+                placeholder="Optional notes…"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </div>
             <p className="text-xs text-muted-foreground">
               Full return of all remaining items also refunds packaging and extra charges.
-              Partial returns keep fees on the original bill.
+              Partial returns keep fees on the original bill. No receipt prints until you
+              choose Print Return Receipt.
             </p>
           </div>
           <DialogFooter>
             <Button
               className="h-11"
-              disabled={pending || reason.trim().length < 3}
+              disabled={
+                pending ||
+                !Object.values(returnQty).some((q) => q > 0)
+              }
               onClick={() => {
                 if (!selected) return;
                 const items = Object.entries(returnQty)
@@ -725,7 +847,7 @@ export function OrdersClient() {
                 start(async () => {
                   const res = await processReturnAction({
                     orderId: selected.id,
-                    returnReason: reason,
+                    returnReason: reason.trim() || "",
                     items,
                   });
                   if (!res.ok) {
@@ -744,7 +866,7 @@ export function OrdersClient() {
                                 settings,
                                 returnTotals: {
                                   ...res.returnTotals,
-                                  reason,
+                                  reason: reason.trim() || "No reason provided",
                                 },
                               },
                             ]),
@@ -756,6 +878,7 @@ export function OrdersClient() {
                   upsertFromOrder(res.order);
                   setSelected(res.order);
                   setReason("");
+                  setReturnQty({});
                   // Optimistic list row — avoid full list refetch roundtrip
                   setOrders((prev) =>
                     prev.map((o) =>

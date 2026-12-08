@@ -63,11 +63,13 @@ export async function signRefreshToken(user: SessionUser): Promise<string> {
 
 export function userFromPayload(payload: JWTPayload): SessionUser | null {
   if (!payload.id || !payload.email || !payload.role || !payload.name) return null;
+  const role = String(payload.role);
+  if (role !== "ADMIN" && role !== "CASHIER") return null;
   return {
     id: String(payload.id),
     name: String(payload.name),
     email: String(payload.email),
-    role: payload.role as Role,
+    role: role as Role,
   };
 }
 

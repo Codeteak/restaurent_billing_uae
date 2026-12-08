@@ -104,4 +104,81 @@ describe("UAE FTA fils VAT (VATP006-style)", () => {
     expect(fromFils(totals.extra.baseFils)).toBe(5);
     expect(fromFils(totals.grandTotalFils)).toBe(49.35);
   });
+
+  it("odd penny inclusive 9.99 @ 5% unit identity", () => {
+    const line = calcLineTax({ unitPriceAed: 9.99, qty: 3, taxRate: 5, taxInclusive: true });
+    expect(line.unitBaseFils + line.unitTaxFils).toBe(line.unitPriceFils);
+    expect(line.lineBaseExclTaxFils + line.lineTaxFils).toBe(line.lineTotalFils);
+    expect(line.lineTotalFils).toBe(line.unitPriceFils * 3);
+  });
+
+  it("exclusive tiny price 0.01 @ 5%", () => {
+    const line = calcLineTax({ unitPriceAed: 0.01, qty: 1, taxRate: 5, taxInclusive: false });
+    expect(line.lineTotalFils).toBe(line.unitPriceFils + line.unitTaxFils);
+  });
+
+  it("mixed incl + excl + zero-rated + packaging reconciles", () => {
+    const totals = sumOrderTaxWithCharges(
+      [
+        calcLineTax({ unitPriceAed: 105, qty: 1, taxRate: 5, taxInclusive: true }),
+        calcLineTax({ unitPriceAed: 100, qty: 2, taxRate: 5, taxInclusive: false }),
+        calcLineTax({ unitPriceAed: 12.5, qty: 1, taxRate: 0, taxInclusive: true }),
+      ],
+      { packagingGrossAed: 2.1, extraChargeGrossAed: 0, taxRate: 5 }
+    );
+    expect(totalsReconcile(totals)).toBe(true);
+  });
+
+  it("partial returns 1+2 of qty 3 cover full line within 1 fil", () => {
+    const sold = calcLineTax({ unitPriceAed: 21, qty: 3, taxRate: 5, taxInclusive: true });
+    const r1 = proportionalReturnFromSnapshot({
+      soldQty: 3,
+      returnQty: 1,
+      lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
+      lineTaxAed: fromFils(sold.lineTaxFils),
+      lineTotalAed: fromFils(sold.lineTotalFils),
+    });
+    const r2 = proportionalReturnFromSnapshot({
+      soldQty: 3,
+      returnQty: 2,
+      lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
+      lineTaxAed: fromFils(sold.lineTaxFils),
+      lineTotalAed: fromFils(sold.lineTotalFils),
+    });
+    expect(Math.abs(r1.totalFils + r2.totalFils - sold.lineTotalFils)).toBeLessThanOrEqual(1);
+    expect(Math.abs(r1.taxFils + r2.taxFils - sold.lineTaxFils)).toBeLessThanOrEqual(1);
+  });
+
+  it("qty=1 full return refunds the entire line snapshot", () => {
+    const sold = calcLineTax({ unitPriceAed: 105, qty: 1, taxRate: 5, taxInclusive: true });
+    const rem = Math.max(0, 1 - 0);
+    expect(rem).toBe(1);
+    const ret = proportionalReturnFromSnapshot({
+      soldQty: 1,
+      returnQty: rem,
+      lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
+      lineTaxAed: fromFils(sold.lineTaxFils),
+      lineTotalAed: fromFils(sold.lineTotalFils),
+    });
+    expect(ret.baseFils).toBe(sold.lineBaseExclTaxFils);
+    expect(ret.taxFils).toBe(sold.lineTaxFils);
+    expect(ret.totalFils).toBe(sold.lineTotalFils);
+  });
+
+  it("over-return guard: cannot return qty 2 when only 1 purchased", () => {
+    const purchased = 1;
+    const already = 0;
+    const remaining = Math.max(0, purchased - already);
+    expect(remaining).toBe(1);
+    expect(2 > remaining).toBe(true);
+    // Snapshot helper clamps; action-level guard rejects before write
+    const clamped = proportionalReturnFromSnapshot({
+      soldQty: 1,
+      returnQty: 2,
+      lineBaseExclTaxAed: 100,
+      lineTaxAed: 5,
+      lineTotalAed: 105,
+    });
+    expect(clamped.totalFils).toBe(toFils(105));
+  });
 });

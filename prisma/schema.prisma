@@ -102,6 +102,7 @@ model Product {
   // sku has @unique → indexed for bulk upsert / lookups
   @@index([isActive, category, name])
   @@index([updatedAt])
+  @@index([updatedAt(sort: Asc), id(sort: Asc)])
   @@index([name])
 }
 
@@ -144,6 +145,7 @@ model Order {
   // Prefix / exact search
   @@index([customerPhone])
   // orderNumber is @unique — indexed automatically
+  // Partial covering index for non-void list queries lives in SQL migration
 }
 
 model OrderItem {
@@ -239,17 +241,21 @@ model OrderCounter {
  * Amounts are integer fils (1 AED = 100 fils) to avoid float drift.
  */
 model DailySalesSummary {
-  dateKey           String   @id
-  totalOrders       Int      @default(0)
-  cardOrders        Int      @default(0)
-  cashOrders        Int      @default(0)
-  grossSalesFils    Int      @default(0)
-  netSalesFils      Int      @default(0)
-  totalVatFils      Int      @default(0)
-  cardSalesFils     Int      @default(0)
-  cashSalesFils     Int      @default(0)
-  returnsCount      Int      @default(0)
-  returnsTotalFils  Int      @default(0)
-  returnsVatFils    Int      @default(0)
-  updatedAt         DateTime @updatedAt
+  dateKey             String   @id
+  totalOrders         Int      @default(0)
+  cardOrders          Int      @default(0)
+  cashOrders          Int      @default(0)
+  grossSalesFils      Int      @default(0)
+  netSalesFils        Int      @default(0)
+  totalVatFils        Int      @default(0)
+  cardSalesFils       Int      @default(0)
+  cashSalesFils       Int      @default(0)
+  returnsCount        Int      @default(0)
+  returnsTotalFils    Int      @default(0)
+  returnsVatFils      Int      @default(0)
+  packagingGrossFils  Int      @default(0)
+  packagingVatFils    Int      @default(0)
+  extraGrossFils      Int      @default(0)
+  extraVatFils        Int      @default(0)
+  updatedAt           DateTime @updatedAt
 }

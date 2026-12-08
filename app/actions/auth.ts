@@ -1,5 +1,6 @@
 "use server";
 
+import { headers } from "next/headers";
 import { prisma } from "@/lib/db/prisma";
 import { verifyPassword, verifyPin } from "@/lib/auth/password";
 import { createSession, destroySession, getSession, requireRole } from "@/lib/auth/session";
@@ -8,17 +9,27 @@ import { loginSchema, pinSwitchSchema } from "@/lib/validation";
 import { sanitizeText } from "@/lib/sanitize";
 import type { SessionUser } from "@/lib/types";
 
+async function clientIpKey(prefix: string): Promise<string> {
+  const h = await headers();
+  const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const ip = forwarded || h.get("x-real-ip") || "unknown";
+  return `${prefix}:${ip}`;
+}
+
 export async function getCurrentUser(): Promise<SessionUser | null> {
   return getSession();
 }
 
 /** Shop / Admin login (email + password). */
 export async function shopLoginAction(input: { email: string; password: string }) {
-  const rl = rateLimit(`login:shop:${input.email}`, 10, 60_000);
-  if (!rl.ok) return { ok: false as const, error: "Too many attempts. Try again later." };
-
   const parsed = loginSchema.safeParse(input);
   if (!parsed.success) return { ok: false as const, error: "Invalid credentials format" };
+
+  const emailKey = parsed.data.email.toLowerCase();
+  const rl = rateLimit(`login:shop:${emailKey}`, 10, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Too many attempts. Try again later." };
+  const rlIp = rateLimit(await clientIpKey("login:shop-ip"), 30, 60_000);
+  if (!rlIp.ok) return { ok: false as const, error: "Too many attempts. Try again later." };
 
   const user = await prisma.user.findUnique({
     where: { email: parsed.data.email.toLowerCase() },
@@ -55,11 +66,11 @@ export async function loginAction(input: { email: string; password: string }) {
 
 /** Cashier login from the login page (PIN only — no prior session required). */
 export async function cashierLoginAction(input: { pin: string }) {
-  const rl = rateLimit("login:cashier-pin", 30, 60_000);
-  if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
-
   const parsed = pinSwitchSchema.safeParse(input);
   if (!parsed.success) return { ok: false as const, error: "PIN must be 4–6 digits" };
+
+  const rl = rateLimit(await clientIpKey("login:cashier-pin"), 15, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
   const cashiers = await prisma.user.findMany({
     where: { role: "CASHIER", isActive: true, pinHash: { not: null } },
@@ -108,12 +119,14 @@ export async function logoutAction() {
 
 /** In-app cashier switch (requires an existing session). */
 export async function switchCashierAction(input: { pin: string }) {
-  const rl = rateLimit("pin-switch", 30, 60_000);
-  if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
-
-  await requireRole(["ADMIN", "CASHIER"]);
+  const session = await requireRole(["ADMIN", "CASHIER"]);
   const parsed = pinSwitchSchema.safeParse(input);
   if (!parsed.success) return { ok: false as const, error: "PIN must be 4–6 digits" };
+
+  const rl = rateLimit(`pin-switch:${session.id}`, 15, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
+  const rlIp = rateLimit(await clientIpKey("pin-switch-ip"), 30, 60_000);
+  if (!rlIp.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
   const cashiers = await prisma.user.findMany({
     where: { role: "CASHIER", isActive: true, pinHash: { not: null } },

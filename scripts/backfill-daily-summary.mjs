@@ -1,7 +1,6 @@
 /**
  * Backfill DailySalesSummary from Order + Return history.
  * Usage: node scripts/backfill-daily-summary.mjs
- * Uses DATABASE_URL / DIRECT_URL from .env via Prisma.
  */
 import { PrismaClient } from "@prisma/client";
 
@@ -23,7 +22,11 @@ async function main() {
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils
       FROM "Order" o
       GROUP BY 1
     `,
@@ -31,7 +34,11 @@ async function main() {
       SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
-             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils
+             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,
+             COALESCE(SUM(ROUND(r."packagingGross" * 100)), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(ROUND(r."packagingTax" * 100)), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(ROUND(r."extraChargeGross" * 100)), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(ROUND(r."extraChargeTax" * 100)), 0)::bigint AS extra_v_fils
       FROM "Return" r
       JOIN "Order" o ON o.id = r."orderId"
       WHERE o.status <> 'VOID'
@@ -52,6 +59,10 @@ async function main() {
       returnsCount: 0,
       returnsTotalFils: 0,
       returnsVatFils: 0,
+      packagingGrossFils: num(row.pack_g_fils),
+      packagingVatFils: num(row.pack_v_fils),
+      extraGrossFils: num(row.extra_g_fils),
+      extraVatFils: num(row.extra_v_fils),
     });
   }
   for (const row of returnDays) {
@@ -66,10 +77,18 @@ async function main() {
       returnsCount: 0,
       returnsTotalFils: 0,
       returnsVatFils: 0,
+      packagingGrossFils: 0,
+      packagingVatFils: 0,
+      extraGrossFils: 0,
+      extraVatFils: 0,
     };
     cur.returnsCount = num(row.returns_count);
     cur.returnsTotalFils = num(row.returns_fils);
     cur.returnsVatFils = num(row.returns_vat_fils);
+    cur.packagingGrossFils += num(row.pack_g_fils);
+    cur.packagingVatFils += num(row.pack_v_fils);
+    cur.extraGrossFils += num(row.extra_g_fils);
+    cur.extraVatFils += num(row.extra_v_fils);
     byKey.set(row.date_key, cur);
   }
 

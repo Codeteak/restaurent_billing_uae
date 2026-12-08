@@ -29,3 +29,27 @@ export function sanitizeSku(input: unknown): string {
     .replace(/[^A-Z0-9-_]/g, "")
     .slice(0, 64);
 }
+
+/**
+ * Excel / CSV boolean coercion for bulk import.
+ * Missing/blank → `fallback`. Recognizes yes/y/true/1 and no/n/false/0 (any case).
+ */
+export function coerceExcelBoolean(input: unknown, fallback: boolean): boolean {
+  if (input === undefined || input === null || input === "") return fallback;
+  if (typeof input === "boolean") return input;
+  if (typeof input === "number") return input !== 0;
+  const s = String(input).trim().toLowerCase();
+  if (["true", "yes", "y", "1"].includes(s)) return true;
+  if (["false", "no", "n", "0"].includes(s)) return false;
+  return fallback;
+}
+
+/** Accept `5`, `"5"`, `"5%"` from spreadsheets → number or null if empty/invalid. */
+export function coerceTaxRate(input: unknown): number | null {
+  if (input === undefined || input === null || input === "") return null;
+  if (typeof input === "number" && Number.isFinite(input)) return input;
+  const s = String(input).trim().replace(/%/g, "");
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}

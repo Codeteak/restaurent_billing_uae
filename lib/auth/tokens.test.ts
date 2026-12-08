@@ -35,4 +35,21 @@ describe("access + refresh tokens", () => {
     expect(resolved?.needsRefresh).toBe(true);
     expect(resolved?.user.email).toBe(user.email);
   });
+
+  it("rejects forged non-role payloads via userFromPayload whitelist", async () => {
+    process.env.SESSION_SECRET = "test-session-secret-16+";
+    const { SignJWT } = await import("jose");
+    const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+    const bad = await new SignJWT({
+      id: "x",
+      name: "Hack",
+      email: "x@y.z",
+      role: "SUPERADMIN",
+      typ: "access",
+    })
+      .setProtectedHeader({ alg: "HS256" })
+      .setExpirationTime("15m")
+      .sign(secret);
+    expect(await verifyAccessToken(bad)).toBeNull();
+  });
 });

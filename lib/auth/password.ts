@@ -9,7 +9,7 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 }
 
 export async function hashPin(pin: string): Promise<string> {
-  return bcrypt.hash(pin, 8);
+  return bcrypt.hash(pin, 10);
 }
 
 export async function verifyPin(pin: string, hash: string): Promise<boolean> {

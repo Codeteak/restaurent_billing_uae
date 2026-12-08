@@ -4,7 +4,13 @@ import { revalidateTag } from "next/cache";
 import { prisma } from "@/lib/db/prisma";
 import { requireRole, requireSession } from "@/lib/auth/session";
 import { productInputSchema } from "@/lib/validation";
-import { sanitizeSku, sanitizeText, sanitizeMultiline } from "@/lib/sanitize";
+import {
+  coerceExcelBoolean,
+  coerceTaxRate,
+  sanitizeSku,
+  sanitizeText,
+  sanitizeMultiline,
+} from "@/lib/sanitize";
 import { decimalToNumber } from "@/lib/money";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import type { PosProduct } from "@/lib/types";
@@ -134,7 +140,11 @@ export async function listProductsAction(opts?: {
   limit?: number;
   q?: string;
 }) {
-  await requireSession();
+  if (opts?.includeInactive) {
+    await requireRole(["ADMIN"]);
+  } else {
+    await requireSession();
+  }
   const limit = Math.min(opts?.limit ?? 50, 100);
   const q = opts?.q?.trim();
 
@@ -291,24 +301,9 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
     const coerced = {
       ...raw,
       sku: raw.sku != null ? String(raw.sku).trim() : raw.sku,
-      taxRate:
-        raw.taxRate === undefined || raw.taxRate === null || raw.taxRate === ""
-          ? defaultTax
-          : raw.taxRate,
-      taxInclusive:
-        raw.taxInclusive === undefined || raw.taxInclusive === null || raw.taxInclusive === ""
-          ? true
-          : raw.taxInclusive === true ||
-            raw.taxInclusive === "true" ||
-            raw.taxInclusive === 1 ||
-            raw.taxInclusive === "1",
-      isActive:
-        raw.isActive === undefined || raw.isActive === null || raw.isActive === ""
-          ? true
-          : raw.isActive === true ||
-            raw.isActive === "true" ||
-            raw.isActive === 1 ||
-            raw.isActive === "1",
+      taxRate: coerceTaxRate(raw.taxRate) ?? defaultTax,
+      taxInclusive: coerceExcelBoolean(raw.taxInclusive, true),
+      isActive: coerceExcelBoolean(raw.isActive, true),
     };
     const parsed = productInputSchema.safeParse(coerced);
     if (!parsed.success) {
@@ -455,24 +450,9 @@ export async function previewBulkProductsAction(rows: unknown[]) {
     const coerced = {
       ...raw,
       sku: raw.sku != null ? String(raw.sku).trim() : raw.sku,
-      taxRate:
-        raw.taxRate === undefined || raw.taxRate === null || raw.taxRate === ""
-          ? defaultTax
-          : raw.taxRate,
-      taxInclusive:
-        raw.taxInclusive === undefined || raw.taxInclusive === null || raw.taxInclusive === ""
-          ? true
-          : raw.taxInclusive === true ||
-            raw.taxInclusive === "true" ||
-            raw.taxInclusive === 1 ||
-            raw.taxInclusive === "1",
-      isActive:
-        raw.isActive === undefined || raw.isActive === null || raw.isActive === ""
-          ? true
-          : raw.isActive === true ||
-            raw.isActive === "true" ||
-            raw.isActive === 1 ||
-            raw.isActive === "1",
+      taxRate: coerceTaxRate(raw.taxRate) ?? defaultTax,
+      taxInclusive: coerceExcelBoolean(raw.taxInclusive, true),
+      isActive: coerceExcelBoolean(raw.isActive, true),
     };
     const parsed = productInputSchema.safeParse(coerced);
     if (!parsed.success) {

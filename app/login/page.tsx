@@ -11,13 +11,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "sonner";
 import { Eye, EyeOff, Store, UserRound } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { safeInternalPath } from "@/lib/validation";
 
 type LoginMode = "shop" | "cashier";
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const nextPath = params.get("next") || "/pos";
+  const nextPath = safeInternalPath(params.get("next"), "/pos");
 
   const [mode, setMode] = useState<LoginMode>("shop");
   const [email, setEmail] = useState("admin@yaadro.ae");

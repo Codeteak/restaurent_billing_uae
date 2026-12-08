@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db/prisma";
 import { requireRole } from "@/lib/auth/session";
+import { reportRangeSchema } from "@/lib/validation";
 import {
   addDubaiDays,
   dubaiDateKey,
@@ -11,10 +12,12 @@ import {
   startOfDubaiDay,
   startOfDubaiMonth,
 } from "@/lib/timezone";
+import { Prisma } from "@prisma/client";
 
 export type ReportPreset = "today" | "yesterday" | "last7" | "month" | "custom";
 
 const PRODUCT_UI_CAP = 100;
+const MAX_RANGE_DAYS = 366;
 
 function resolveRange(preset: ReportPreset, from?: string, to?: string) {
   const now = new Date();
@@ -35,6 +38,19 @@ function resolveRange(preset: ReportPreset, from?: string, to?: string) {
   const f = from ? parseDubaiDateInput(from) : now;
   const t = to ? parseDubaiDateInput(to) : now;
   return dubaiDayRange(f, t);
+}
+
+function parseReportInput(input: { preset: ReportPreset; from?: string; to?: string }) {
+  const parsed = reportRangeSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message || "Invalid report range");
+  }
+  const range = resolveRange(parsed.data.preset, parsed.data.from, parsed.data.to);
+  const spanMs = range.end.getTime() - range.start.getTime();
+  if (spanMs > MAX_RANGE_DAYS * 24 * 60 * 60 * 1000) {
+    throw new Error(`Report range cannot exceed ${MAX_RANGE_DAYS} days`);
+  }
+  return range;
 }
 
 function filsToAedString(fils: number): string {
@@ -60,6 +76,10 @@ type RollupRow = {
   returns_count: number | bigint;
   returns_fils: number | bigint;
   returns_vat_fils: number | bigint;
+  pack_g_fils: number | bigint;
+  pack_v_fils: number | bigint;
+  extra_g_fils: number | bigint;
+  extra_v_fils: number | bigint;
 };
 
 type SkuAggRow = {
@@ -89,7 +109,7 @@ export async function getSalesSummaryAction(input: {
   to?: string;
 }) {
   await requireRole(["ADMIN"]);
-  const { start, end } = resolveRange(input.preset, input.from, input.to);
+  const { start, end } = parseReportInput(input);
   const fromKey = dubaiDateKey(start);
   const toKey = dubaiDateKey(end);
 
@@ -105,7 +125,11 @@ export async function getSalesSummaryAction(input: {
       COALESCE(SUM("cashSalesFils"), 0)::bigint AS cash_fils,
       COALESCE(SUM("returnsCount"), 0)::int AS returns_count,
       COALESCE(SUM("returnsTotalFils"), 0)::bigint AS returns_fils,
-      COALESCE(SUM("returnsVatFils"), 0)::bigint AS returns_vat_fils
+      COALESCE(SUM("returnsVatFils"), 0)::bigint AS returns_vat_fils,
+      COALESCE(SUM("packagingGrossFils"), 0)::bigint AS pack_g_fils,
+      COALESCE(SUM("packagingVatFils"), 0)::bigint AS pack_v_fils,
+      COALESCE(SUM("extraGrossFils"), 0)::bigint AS extra_g_fils,
+      COALESCE(SUM("extraVatFils"), 0)::bigint AS extra_v_fils
     FROM "DailySalesSummary"
     WHERE "dateKey" >= ${fromKey}
       AND "dateKey" <= ${toKey}
@@ -123,6 +147,10 @@ export async function getSalesSummaryAction(input: {
   const cashGross = num(r?.cash_fils);
   const cardCount = num(r?.card_orders);
   const cashCount = num(r?.cash_orders);
+  const packagingGross = num(r?.pack_g_fils);
+  const packagingVat = num(r?.pack_v_fils);
+  const extraGross = num(r?.extra_g_fils);
+  const extraVat = num(r?.extra_v_fils);
   const aov = orderCount ? netSales / orderCount / 100 : 0;
 
   return {
@@ -137,10 +165,10 @@ export async function getSalesSummaryAction(input: {
       aov: aov.toFixed(2),
       returnsTotal: filsToAedString(returnsTotal),
       returnsCount,
-      packagingGross: "0.00",
-      packagingVat: "0.00",
-      extraChargeGross: "0.00",
-      extraChargeVat: "0.00",
+      packagingGross: filsToAedString(packagingGross),
+      packagingVat: filsToAedString(packagingVat),
+      extraChargeGross: filsToAedString(extraGross),
+      extraChargeVat: filsToAedString(extraVat),
     },
     payments: {
       card: {
@@ -181,7 +209,7 @@ export async function recalculateSalesSummaryAction(input: {
   to?: string;
 }) {
   await requireRole(["ADMIN"]);
-  const { start, end } = resolveRange(input.preset, input.from, input.to);
+  const { start, end } = parseReportInput(input);
 
   type DayAgg = {
     date_key: string;
@@ -192,6 +220,10 @@ export async function recalculateSalesSummaryAction(input: {
     vat_fils: number | bigint;
     card_fils: number | bigint;
     cash_fils: number | bigint;
+    pack_g_fils: number | bigint;
+    pack_v_fils: number | bigint;
+    extra_g_fils: number | bigint;
+    extra_v_fils: number | bigint;
   };
 
   type RetDayAgg = {
@@ -199,28 +231,40 @@ export async function recalculateSalesSummaryAction(input: {
     returns_count: number | bigint;
     returns_fils: number | bigint;
     returns_vat_fils: number | bigint;
+    pack_g_fils: number | bigint;
+    pack_v_fils: number | bigint;
+    extra_g_fils: number | bigint;
+    extra_v_fils: number | bigint;
   };
 
   const [orderDays, returnDays] = await Promise.all([
     prisma.$queryRaw<DayAgg[]>`
-      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(o."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils
       FROM "Order" o
       WHERE o."createdAt" >= ${start}
         AND o."createdAt" <= ${end}
       GROUP BY 1
     `,
     prisma.$queryRaw<RetDayAgg[]>`
-      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(r."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
-             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils
+             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,
+             COALESCE(SUM(ROUND(r."packagingGross" * 100)), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(ROUND(r."packagingTax" * 100)), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(ROUND(r."extraChargeGross" * 100)), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(ROUND(r."extraChargeTax" * 100)), 0)::bigint AS extra_v_fils
       FROM "Return" r
       JOIN "Order" o ON o.id = r."orderId"
       WHERE r."createdAt" >= ${start}
@@ -243,6 +287,10 @@ export async function recalculateSalesSummaryAction(input: {
       returnsCount: number;
       returnsTotalFils: number;
       returnsVatFils: number;
+      packagingGrossFils: number;
+      packagingVatFils: number;
+      extraGrossFils: number;
+      extraVatFils: number;
     }
   >();
 
@@ -258,6 +306,10 @@ export async function recalculateSalesSummaryAction(input: {
       returnsCount: 0,
       returnsTotalFils: 0,
       returnsVatFils: 0,
+      packagingGrossFils: num(row.pack_g_fils),
+      packagingVatFils: num(row.pack_v_fils),
+      extraGrossFils: num(row.extra_g_fils),
+      extraVatFils: num(row.extra_v_fils),
     });
   }
   for (const row of returnDays) {
@@ -272,33 +324,74 @@ export async function recalculateSalesSummaryAction(input: {
       returnsCount: 0,
       returnsTotalFils: 0,
       returnsVatFils: 0,
+      packagingGrossFils: 0,
+      packagingVatFils: 0,
+      extraGrossFils: 0,
+      extraVatFils: 0,
     };
     cur.returnsCount = num(row.returns_count);
     cur.returnsTotalFils = num(row.returns_fils);
     cur.returnsVatFils = num(row.returns_vat_fils);
+    // Return fee columns are signed (negative on full return) — add into rollup net fees
+    cur.packagingGrossFils += num(row.pack_g_fils);
+    cur.packagingVatFils += num(row.pack_v_fils);
+    cur.extraGrossFils += num(row.extra_g_fils);
+    cur.extraVatFils += num(row.extra_v_fils);
     byKey.set(row.date_key, cur);
   }
 
-  let upserts = 0;
-  for (const [dateKey, v] of byKey) {
-    await prisma.dailySalesSummary.upsert({
-      where: { dateKey },
-      create: {
-        dateKey,
-        ...v,
-        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
-        totalVatFils: v.totalVatFils - v.returnsVatFils,
-      },
-      update: {
-        ...v,
-        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
-        totalVatFils: v.totalVatFils - v.returnsVatFils,
-      },
-    });
-    upserts += 1;
+  const rows = [...byKey.entries()];
+  if (rows.length > 0) {
+    const values = rows.map(
+      ([dateKey, v]) =>
+        Prisma.sql`(
+          ${dateKey},
+          ${v.totalOrders}, ${v.cardOrders}, ${v.cashOrders},
+          ${v.grossSalesFils}, ${v.grossSalesFils - v.returnsTotalFils}, ${v.totalVatFils - v.returnsVatFils},
+          ${v.cardSalesFils}, ${v.cashSalesFils},
+          ${v.returnsCount}, ${v.returnsTotalFils}, ${v.returnsVatFils},
+          ${v.packagingGrossFils}, ${v.packagingVatFils},
+          ${v.extraGrossFils}, ${v.extraVatFils},
+          NOW()
+        )`
+    );
+    await prisma.$executeRaw`
+      INSERT INTO "DailySalesSummary" (
+        "dateKey",
+        "totalOrders", "cardOrders", "cashOrders",
+        "grossSalesFils", "netSalesFils", "totalVatFils",
+        "cardSalesFils", "cashSalesFils",
+        "returnsCount", "returnsTotalFils", "returnsVatFils",
+        "packagingGrossFils", "packagingVatFils",
+        "extraGrossFils", "extraVatFils",
+        "updatedAt"
+      ) VALUES ${Prisma.join(values)}
+      ON CONFLICT ("dateKey") DO UPDATE SET
+        "totalOrders" = EXCLUDED."totalOrders",
+        "cardOrders" = EXCLUDED."cardOrders",
+        "cashOrders" = EXCLUDED."cashOrders",
+        "grossSalesFils" = EXCLUDED."grossSalesFils",
+        "netSalesFils" = EXCLUDED."netSalesFils",
+        "totalVatFils" = EXCLUDED."totalVatFils",
+        "cardSalesFils" = EXCLUDED."cardSalesFils",
+        "cashSalesFils" = EXCLUDED."cashSalesFils",
+        "returnsCount" = EXCLUDED."returnsCount",
+        "returnsTotalFils" = EXCLUDED."returnsTotalFils",
+        "returnsVatFils" = EXCLUDED."returnsVatFils",
+        "packagingGrossFils" = EXCLUDED."packagingGrossFils",
+        "packagingVatFils" = EXCLUDED."packagingVatFils",
+        "extraGrossFils" = EXCLUDED."extraGrossFils",
+        "extraVatFils" = EXCLUDED."extraVatFils",
+        "updatedAt" = NOW()
+    `;
   }
 
-  return { ok: true as const, days: upserts, fromKey: dubaiDateKey(start), toKey: dubaiDateKey(end) };
+  return {
+    ok: true as const,
+    days: rows.length,
+    fromKey: dubaiDateKey(start),
+    toKey: dubaiDateKey(end),
+  };
 }
 
 /**
@@ -310,7 +403,7 @@ export async function getProductAnalyticsAction(input: {
   to?: string;
 }) {
   await requireRole(["ADMIN"]);
-  const { start, end } = resolveRange(input.preset, input.from, input.to);
+  const { start, end } = parseReportInput(input);
 
   const [skuRows, slowRows] = await Promise.all([
     prisma.$queryRaw<SkuAggRow[]>`

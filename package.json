@@ -20,6 +20,8 @@
     "db:verify": "tsx scripts/verify-db.ts",
     "verify:pos": "tsx scripts/verify-pos.ts",
     "verify:vat": "tsx scripts/verify-vat-and-billing.ts",
+    "audit:vat": "tsx scripts/audit-production-vat.ts",
+    "audit:vat:gaps": "tsx scripts/audit-vat-gaps-pass3.ts",
     "db:backfill-summary": "node scripts/backfill-daily-summary.mjs",
     "print:bridge": "node scripts/print-bridge.mjs"
   },

@@ -7,6 +7,7 @@ import {
   getCatalogSyncProgress,
   getCategories,
   getMemoryProducts,
+  getProductById,
   hydrateCatalogFromDexie,
   searchMemoryProducts,
   subscribeCatalog,
@@ -82,6 +83,8 @@ export function PosTerminal() {
     const list = getMemoryProducts();
     setProducts(list);
     setCatalogReady(true);
+    // Keep open-cart VAT/totals aligned with catalog (server also re-prices on checkout)
+    usePosStore.getState().syncLinesFromCatalog(getProductById);
     const cats = getCategories();
     setCategories(["All", ...cats]);
     // Phones: default to first real category to cut DOM; desktop keeps All
@@ -256,7 +259,7 @@ export function PosTerminal() {
           <Button
             type="button"
             variant={store.paymentMethod === "CARD" ? "default" : "outline"}
-            className="h-9 px-3 text-xs"
+            className="min-h-11 h-11 px-3 text-xs"
             onClick={() => store.setPaymentMethod("CARD")}
           >
             CARD
@@ -264,7 +267,7 @@ export function PosTerminal() {
           <Button
             type="button"
             variant={store.paymentMethod === "CASH" ? "default" : "outline"}
-            className="h-9 px-3 text-xs"
+            className="min-h-11 h-11 px-3 text-xs"
             onClick={() => store.setPaymentMethod("CASH")}
           >
             CASH
@@ -286,6 +289,11 @@ export function PosTerminal() {
             >
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-sm leading-tight line-clamp-1">{line.name}</div>
+                {line.nameAlt ? (
+                  <div dir="rtl" lang="ar" className="text-[11px] text-muted-foreground leading-tight line-clamp-1">
+                    {line.nameAlt}
+                  </div>
+                ) : null}
                 <div className="text-[11px] text-muted-foreground tabular-nums">
                   {formatCurrency(line.unitPrice)}
                 </div>
@@ -294,7 +302,7 @@ export function PosTerminal() {
                 <Button
                   size="icon"
                   variant="outline"
-                  className="size-8"
+                  className="size-11 min-h-11 min-w-11"
                   onClick={() => store.setQty(line.key, line.qty - 1)}
                 >
                   <Minus className="size-3.5" />
@@ -305,7 +313,7 @@ export function PosTerminal() {
                 <Button
                   size="icon"
                   variant="outline"
-                  className="size-8"
+                  className="size-11 min-h-11 min-w-11"
                   onClick={() => store.setQty(line.key, line.qty + 1)}
                 >
                   <Plus className="size-3.5" />
@@ -317,7 +325,7 @@ export function PosTerminal() {
               <Button
                 size="icon"
                 variant="ghost"
-                className="size-8 text-destructive shrink-0"
+                className="size-11 min-h-11 min-w-11 text-destructive shrink-0"
                 onClick={() => store.removeLine(line.key)}
                 aria-label={`Remove ${line.name}`}
               >
@@ -494,13 +502,13 @@ export function PosTerminal() {
           <div className="flex gap-1.5">
             <Button
               variant="outline"
-              className="h-10 px-3"
+              className="min-h-11 h-11 px-3"
               onClick={() => store.resetCart()}
             >
               Clear
             </Button>
             <Button
-              className="h-10 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60"
+              className="min-h-11 h-11 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60"
               disabled={pending || !canCheckout}
               title={checkoutBlockReason || undefined}
               onClick={submitBill}
@@ -619,6 +627,15 @@ export function PosTerminal() {
                   <div className="font-medium leading-snug line-clamp-2 text-xs sm:text-sm">
                     {p.name}
                   </div>
+                  {p.nameAlt ? (
+                    <div
+                      dir="rtl"
+                      lang="ar"
+                      className="text-[10px] sm:text-[11px] text-muted-foreground leading-snug line-clamp-1 mt-0.5"
+                    >
+                      {p.nameAlt}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="font-semibold text-emerald-800 text-xs sm:text-sm tabular-nums">
                   {formatCurrency(p.price)}

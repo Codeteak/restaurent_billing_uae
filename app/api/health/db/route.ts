@@ -1,33 +1,20 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
+import { getSession } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
 
+/** Admin-only DB liveness probe — no host/shop/user disclosure. */
 export async function GET() {
-  const databaseUrl = process.env.DATABASE_URL || "";
-  const host =
-    databaseUrl.match(/@([^/:?]+)/)?.[1] ||
-    (databaseUrl ? "(unparseable)" : "(missing DATABASE_URL)");
+  const session = await getSession();
+  if (!session || session.role !== "ADMIN") {
+    return NextResponse.json({ ok: false }, { status: 401 });
+  }
 
   try {
     await prisma.$queryRaw`SELECT 1 as ok`;
-    const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
-    const users = await prisma.user.count();
-    return NextResponse.json({
-      ok: true,
-      host,
-      shop: settings?.shopName ?? null,
-      users,
-    });
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    return NextResponse.json(
-      {
-        ok: false,
-        host,
-        error: message.slice(0, 300),
-      },
-      { status: 500 }
-    );
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ ok: false }, { status: 500 });
   }
 }

@@ -44,6 +44,8 @@ type PosState = {
     lines: CartLine[];
   }) => void;
   resetCart: () => void;
+  /** Refresh unit price/tax from catalog for open (non-edit) carts so UI matches server reprice. */
+  syncLinesFromCatalog: (getProduct: (id: string) => PosProduct | undefined) => void;
   canCheckout: () => boolean;
   getCheckoutHint: () => string | null;
   getCheckoutBlockReason: () => string | null;
@@ -154,6 +156,37 @@ export const usePosStore = create<PosState>()(
           editingOrderId: null,
           customerError: null,
         }),
+
+      syncLinesFromCatalog: (getProduct) => {
+        const s = get();
+        // Editing uses frozen bill lines until save (server still re-authorizes on edit).
+        if (s.editingOrderId || !s.lines.length) return;
+        let changed = false;
+        const next = s.lines.map((l) => {
+          const p = getProduct(l.productId);
+          if (!p || !p.isActive) return l;
+          if (
+            l.unitPrice === p.price &&
+            l.taxRate === p.taxRate &&
+            l.taxInclusive === p.taxInclusive &&
+            l.name === p.name &&
+            (l.nameAlt || null) === (p.nameAlt || null)
+          ) {
+            return l;
+          }
+          changed = true;
+          return {
+            ...l,
+            unitPrice: p.price,
+            taxRate: p.taxRate,
+            taxInclusive: p.taxInclusive,
+            name: p.name,
+            nameAlt: p.nameAlt,
+            sku: p.sku,
+          };
+        });
+        if (changed) set({ lines: next });
+      },
 
       canCheckout: () => get().getCheckoutBlockReason() === null,
 

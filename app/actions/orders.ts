@@ -196,19 +196,21 @@ function buildOrderTotals(
   };
 }
 
+type CartLineInput = {
+  productId: string;
+  sku: string;
+  name: string;
+  nameAlt?: string | null;
+  unitPrice: number;
+  taxRate: number;
+  taxInclusive: boolean;
+  qty: number;
+};
+
 /** Enforce catalog price/tax — one lean IN query (no per-line fetches). */
 async function authorizeCartItems(
-  items: Array<{
-    productId: string;
-    sku: string;
-    name: string;
-    nameAlt?: string | null;
-    unitPrice: number;
-    taxRate: number;
-    taxInclusive: boolean;
-    qty: number;
-  }>
-): Promise<{ ok: true; items: typeof items } | { ok: false; error: string }> {
+  items: CartLineInput[]
+): Promise<{ ok: true; items: CartLineInput[] } | { ok: false; error: string }> {
   const ids = [...new Set(items.map((i) => i.productId).filter(Boolean))];
   const skus = [...new Set(items.map((i) => i.sku).filter(Boolean))];
   const products = await prisma.product.findMany({
@@ -232,7 +234,7 @@ async function authorizeCartItems(
   const byId = new Map(products.map((p) => [p.id, p]));
   const bySku = new Map(products.map((p) => [p.sku, p]));
 
-  const authorized = [];
+  const authorized: CartLineInput[] = [];
   for (const line of items) {
     const product = byId.get(line.productId) || bySku.get(line.sku);
     if (!product) {
@@ -250,6 +252,54 @@ async function authorizeCartItems(
     });
   }
   return { ok: true, items: authorized };
+}
+
+/**
+ * Edit authorize: freeze price/tax/name from prior OrderItem snapshots for
+ * SKUs already on the bill; catalog-price only brand-new lines.
+ * Preserves cart line order.
+ */
+async function authorizeEditCartItems(
+  items: CartLineInput[],
+  existingItems: OrderItemRow[]
+): Promise<{ ok: true; items: CartLineInput[] } | { ok: false; error: string }> {
+  const snapByProductId = new Map(
+    existingItems.filter((i) => i.productId).map((i) => [i.productId!, i])
+  );
+  const snapBySku = new Map(existingItems.map((i) => [i.sku, i]));
+
+  const needCatalog: CartLineInput[] = [];
+  const slots: Array<CartLineInput | null> = items.map((line) => {
+    const snap = snapByProductId.get(line.productId) || snapBySku.get(line.sku);
+    if (snap) {
+      return {
+        productId: snap.productId || line.productId,
+        sku: snap.sku,
+        name: snap.name,
+        nameAlt: snap.nameAlt,
+        unitPrice: decimalToNumber(snap.unitPrice),
+        taxRate: decimalToNumber(snap.taxRate),
+        taxInclusive: snap.taxInclusive,
+        qty: line.qty,
+      };
+    }
+    needCatalog.push(line);
+    return null;
+  });
+
+  if (needCatalog.length === 0) {
+    return { ok: true, items: slots as CartLineInput[] };
+  }
+
+  const authorizedNew = await authorizeCartItems(needCatalog);
+  if (!authorizedNew.ok) return authorizedNew;
+
+  let newIdx = 0;
+  const merged = slots.map((slot) => {
+    if (slot) return slot;
+    return authorizedNew.items[newIdx++]!;
+  });
+  return { ok: true, items: merged };
 }
 
 async function returnedQtyByOrderItem(orderId: string): Promise<Map<string, number>> {
@@ -359,6 +409,10 @@ export async function createOrderAction(input: unknown) {
     paymentMethod: parsed.data.paymentMethod,
     grandTotal: Number(built.grandTotal),
     totalTax: Number(built.totalTax),
+    packagingGross: Number(built.packagingGross),
+    packagingTax: Number(built.packagingTax),
+    extraChargeGross: Number(built.extraChargeGross),
+    extraChargeTax: Number(built.extraChargeTax),
   });
 
   const order = await prisma.$transaction(async (tx) => {
@@ -437,6 +491,7 @@ export async function editOrderAction(input: unknown) {
     return { ok: false as const, error: customer.message || "Customer required" };
   }
 
+  // Load + authorize outside tx (catalog RTT must not hold PgBouncer interactive tx)
   const existing = await prisma.order.findUnique({
     where: { id: parsed.data.orderId },
     include: { items: true, createdBy: { select: { name: true } } },
@@ -451,7 +506,7 @@ export async function editOrderAction(input: unknown) {
   }
 
   const [authorized, chargeTaxRate] = await Promise.all([
-    authorizeCartItems(parsed.data.items),
+    authorizeEditCartItems(parsed.data.items, existing.items),
     getDefaultTaxRateCached(),
   ]);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
@@ -477,64 +532,97 @@ export async function editOrderAction(input: unknown) {
     prevPaymentMethod: existing.paymentMethod,
     prevGrandTotal: decimalToNumber(existing.grandTotal),
     prevTotalTax: decimalToNumber(existing.totalTax),
+    prevPackagingGross: decimalToNumber(existing.packagingGross),
+    prevPackagingTax: decimalToNumber(existing.packagingTax),
+    prevExtraGross: decimalToNumber(existing.extraChargeGross),
+    prevExtraTax: decimalToNumber(existing.extraChargeTax),
     nextGrandTotal: Number(built.grandTotal),
     nextTotalTax: Number(built.totalTax),
+    nextPackagingGross: Number(built.packagingGross),
+    nextPackagingTax: Number(built.packagingTax),
+    nextExtraGross: Number(built.extraChargeGross),
+    nextExtraTax: Number(built.extraChargeTax),
   });
 
-  const updated = await prisma.$transaction(async (tx) => {
-    await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
-    const order = await tx.order.update({
-      where: { id: existing.id },
-      data: {
-        status: "EDITED",
-        paymentMethod: parsed.data.paymentMethod,
-        customerName: customer.name ?? null,
-        customerPhone: customer.phone ?? null,
-        kitchenNotes: parsed.data.kitchenNotes
-          ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
-          : null,
-        packagingGross: built.packagingGross,
-        packagingBaseExclTax: built.packagingBaseExclTax,
-        packagingTax: built.packagingTax,
-        extraChargeGross: built.extraChargeGross,
-        extraChargeLabel: built.extraChargeLabel,
-        extraChargeBaseExclTax: built.extraChargeBaseExclTax,
-        extraChargeTax: built.extraChargeTax,
-        subtotalExclTax: built.subtotalExclTax,
-        totalTax: built.totalTax,
-        grandTotal: built.grandTotal,
-        updatedById: user.id,
-        items: { create: built.rows },
-      },
-      include: { items: true, createdBy: { select: { name: true } } },
-    });
+  let updated;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      // Re-check status inside tx to close concurrent edit/void/return races
+      const locked = await tx.order.findUnique({
+        where: { id: existing.id },
+        select: { id: true, status: true, updatedAt: true },
+      });
+      if (!locked) throw new Error("Order not found");
+      if (
+        locked.status === "VOID" ||
+        locked.status === "RETURNED" ||
+        locked.status === "PARTIALLY_RETURNED"
+      ) {
+        throw new Error("Cannot edit voided or returned orders");
+      }
+      if (locked.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+        throw new Error("Order changed — reload and try again");
+      }
 
-    await tx.auditLog.create({
-      data: {
-        actorId: user.id,
-        action: "ORDER_EDIT",
-        entityType: "Order",
-        entityId: order.id,
-        beforeJson: {
-          itemCount: existing.items.length,
-          subtotalExclTax: decimalToString(existing.subtotalExclTax),
-          totalTax: decimalToString(existing.totalTax),
-          grandTotal: decimalToString(existing.grandTotal),
+      await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
+      const order = await tx.order.update({
+        where: { id: existing.id },
+        data: {
+          status: "EDITED",
+          paymentMethod: parsed.data.paymentMethod,
+          customerName: customer.name ?? null,
+          customerPhone: customer.phone ?? null,
+          kitchenNotes: parsed.data.kitchenNotes
+            ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
+            : null,
+          packagingGross: built.packagingGross,
+          packagingBaseExclTax: built.packagingBaseExclTax,
+          packagingTax: built.packagingTax,
+          extraChargeGross: built.extraChargeGross,
+          extraChargeLabel: built.extraChargeLabel,
+          extraChargeBaseExclTax: built.extraChargeBaseExclTax,
+          extraChargeTax: built.extraChargeTax,
+          subtotalExclTax: built.subtotalExclTax,
+          totalTax: built.totalTax,
+          grandTotal: built.grandTotal,
+          updatedById: user.id,
+          items: { create: built.rows },
         },
-        afterJson: {
-          itemCount: order.items.length,
-          subtotalExclTax: decimalToString(order.subtotalExclTax),
-          totalTax: decimalToString(order.totalTax),
-          grandTotal: decimalToString(order.grandTotal),
-          diffs: diffs as unknown as Prisma.InputJsonValue,
+        include: { items: true, createdBy: { select: { name: true } } },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "ORDER_EDIT",
+          entityType: "Order",
+          entityId: order.id,
+          beforeJson: {
+            itemCount: existing.items.length,
+            subtotalExclTax: decimalToString(existing.subtotalExclTax),
+            totalTax: decimalToString(existing.totalTax),
+            grandTotal: decimalToString(existing.grandTotal),
+          },
+          afterJson: {
+            itemCount: order.items.length,
+            subtotalExclTax: decimalToString(order.subtotalExclTax),
+            totalTax: decimalToString(order.totalTax),
+            grandTotal: decimalToString(order.grandTotal),
+            diffs: diffs as unknown as Prisma.InputJsonValue,
+          },
         },
-      },
+      });
+
+      await applyDailySummaryDelta(tx, dateKey, summaryDelta);
+
+      return order;
     });
-
-    await applyDailySummaryDelta(tx, dateKey, summaryDelta);
-
-    return order;
-  });
+  } catch (e) {
+    return {
+      ok: false as const,
+      error: e instanceof Error ? e.message : "Edit failed",
+    };
+  }
 
   return {
     ok: true as const,
@@ -555,17 +643,25 @@ export async function voidOrderAction(input: unknown) {
   const existing = await prisma.order.findUnique({ where: { id: parsed.data.orderId } });
   if (!existing) return { ok: false as const, error: "Order not found" };
   if (existing.status === "VOID") return { ok: false as const, error: "Already voided" };
+  // Void after return would desync DailySalesSummary (sale already counted + return already deducted).
+  // Use returns only; do not void returned / partially returned bills.
+  if (existing.status === "RETURNED" || existing.status === "PARTIALLY_RETURNED") {
+    return {
+      ok: false as const,
+      error: "Cannot void returned orders — reverse via returns only",
+    };
+  }
 
   const dateKey = dubaiDateKey(existing.createdAt);
-  const shouldReverseSales =
-    existing.status === "COMPLETED" || existing.status === "EDITED";
-  const summaryDelta = shouldReverseSales
-    ? orderVoidDelta({
-        paymentMethod: existing.paymentMethod,
-        grandTotal: decimalToNumber(existing.grandTotal),
-        totalTax: decimalToNumber(existing.totalTax),
-      })
-    : {};
+  const summaryDelta = orderVoidDelta({
+    paymentMethod: existing.paymentMethod,
+    grandTotal: decimalToNumber(existing.grandTotal),
+    totalTax: decimalToNumber(existing.totalTax),
+    packagingGross: decimalToNumber(existing.packagingGross),
+    packagingTax: decimalToNumber(existing.packagingTax),
+    extraChargeGross: decimalToNumber(existing.extraChargeGross),
+    extraChargeTax: decimalToNumber(existing.extraChargeTax),
+  });
 
   const order = await prisma.$transaction(async (tx) => {
     const updated = await tx.order.update({
@@ -586,9 +682,7 @@ export async function voidOrderAction(input: unknown) {
       },
     });
 
-    if (shouldReverseSales) {
-      await applyDailySummaryDelta(tx, dateKey, summaryDelta);
-    }
+    await applyDailySummaryDelta(tx, dateKey, summaryDelta);
 
     return updated;
   });
@@ -622,7 +716,8 @@ export async function processReturnAction(input: unknown) {
     }
   }
 
-  const reason = sanitizeMultiline(parsed.data.returnReason, 500);
+  const reasonRaw = sanitizeMultiline(parsed.data.returnReason || "", 500);
+  const reason = reasonRaw.trim() || "No reason provided";
 
   type ReturnTxResult = {
     ret: { id: string };
@@ -639,6 +734,7 @@ export async function processReturnAction(input: unknown) {
       extraChargeTax: number;
     };
     fullReturn: boolean;
+    returnedMap: Map<string, number>;
   };
 
   let result: ReturnTxResult;
@@ -768,8 +864,21 @@ export async function processReturnAction(input: unknown) {
       await applyDailySummaryDelta(
         tx,
         dubaiDateKey(new Date()),
-        returnDelta({ grandTotal, totalTax })
+        returnDelta({
+          grandTotal,
+          totalTax,
+          packagingGross: chargeRefund.packagingGross,
+          packagingTax: chargeRefund.packagingTax,
+          extraChargeGross: chargeRefund.extraChargeGross,
+          extraChargeTax: chargeRefund.extraChargeTax,
+        })
       );
+
+      // Fold final returned qtys into tx result (avoids post-tx groupBy RTT)
+      const returnedMap = new Map(alreadyReturned);
+      for (const r of parsed.data.items) {
+        returnedMap.set(r.orderItemId, (returnedMap.get(r.orderItemId) || 0) + r.qty);
+      }
 
       return {
         ret,
@@ -779,6 +888,7 @@ export async function processReturnAction(input: unknown) {
         grandTotal,
         chargeRefund,
         fullReturn,
+        returnedMap,
       };
     });
   } catch (e) {
@@ -788,11 +898,9 @@ export async function processReturnAction(input: unknown) {
     };
   }
 
-  const returnedMap = await returnedQtyByOrderItem(order.id);
-
   return {
     ok: true as const,
-    order: mapOrder(result.updated, returnedMap),
+    order: mapOrder(result.updated, result.returnedMap),
     returnId: result.ret.id,
     returnTotals: {
       subtotalExclTax: Number(result.subtotalExclTax).toFixed(2),

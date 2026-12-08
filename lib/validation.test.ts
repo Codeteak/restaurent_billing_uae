@@ -5,8 +5,15 @@ import {
   isValidUaeMobile,
   normalizeCustomerPhone,
   normalizeUaePhone,
+  processReturnSchema,
+  safeInternalPath,
   validateCustomerCheckout,
 } from "./validation";
+import {
+  isFullOrderReturn,
+  remainingReturnQty,
+  shouldEditInsteadOfReturn,
+} from "./orders/return-policy";
 
 describe("normalizeUaePhone", () => {
   it("normalizes common UAE formats", () => {
@@ -108,5 +115,89 @@ describe("getCheckoutBlockReason", () => {
 
   it("allows when cart + name", () => {
     expect(getCheckoutBlockReason({ lineCount: 1, name: "Ali", phone: "" })).toBeNull();
+  });
+});
+
+describe("processReturnSchema — optional reason + qty=1", () => {
+  const base = {
+    orderId: "ord_1",
+    items: [{ orderItemId: "oi_1", qty: 1 }],
+  };
+
+  it("accepts empty returnReason", () => {
+    const r = processReturnSchema.safeParse({ ...base, returnReason: "" });
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.returnReason).toBe("");
+  });
+
+  it("accepts omitted / undefined / null returnReason", () => {
+    expect(processReturnSchema.safeParse(base).success).toBe(true);
+    expect(
+      processReturnSchema.safeParse({ ...base, returnReason: undefined }).success
+    ).toBe(true);
+    expect(
+      processReturnSchema.safeParse({ ...base, returnReason: null }).success
+    ).toBe(true);
+  });
+
+  it("accepts returning qty 1 on a single-item line", () => {
+    const r = processReturnSchema.safeParse({
+      ...base,
+      returnReason: "",
+      items: [{ orderItemId: "oi_1", qty: 1 }],
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it("rejects over-return qty at schema (must be positive int) still allows 1", () => {
+    expect(
+      processReturnSchema.safeParse({
+        ...base,
+        items: [{ orderItemId: "oi_1", qty: 0 }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe("return policy — qty=1 always returnable", () => {
+  it("never forces edit instead of return", () => {
+    expect(
+      shouldEditInsteadOfReturn({
+        orderStatus: "COMPLETED",
+        lines: [
+          { id: "a", qty: 1 },
+          { id: "b", qty: 2 },
+        ],
+        returnItems: [{ orderItemId: "a", qty: 1 }],
+      })
+    ).toBe(false);
+  });
+
+  it("remainingReturnQty allows 1 when purchased 1", () => {
+    expect(remainingReturnQty(1, 0)).toBe(1);
+    expect(remainingReturnQty(1, 1)).toBe(0);
+  });
+
+  it("isFullOrderReturn true for single qty=1 line", () => {
+    expect(
+      isFullOrderReturn({
+        lines: [{ id: "a", qty: 1 }],
+        alreadyReturned: {},
+        returnItems: [{ orderItemId: "a", qty: 1 }],
+      })
+    ).toBe(true);
+  });
+});
+
+describe("safeInternalPath", () => {
+  it("allows relative app paths", () => {
+    expect(safeInternalPath("/pos")).toBe("/pos");
+    expect(safeInternalPath("/orders")).toBe("/orders");
+  });
+
+  it("blocks open redirects", () => {
+    expect(safeInternalPath("//evil.com")).toBe("/pos");
+    expect(safeInternalPath("https://evil.com")).toBe("/pos");
+    expect(safeInternalPath("/\\evil")).toBe("/pos");
   });
 });

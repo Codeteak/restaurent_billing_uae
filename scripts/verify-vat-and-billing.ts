@@ -13,8 +13,18 @@ import {
   sumOrderTaxWithCharges,
   totalsReconcile,
 } from "../lib/tax/vat";
-import { createOrderSchema, validateCustomerCheckout } from "../lib/validation";
-import { sanitizeSku } from "../lib/sanitize";
+import {
+  createOrderSchema,
+  processReturnSchema,
+  validateCustomerCheckout,
+} from "../lib/validation";
+import {
+  isFullOrderReturn,
+  remainingReturnQty,
+  shouldEditInsteadOfReturn,
+} from "../lib/orders/return-policy";
+import { returnDelta } from "../lib/sales/daily-summary";
+import { coerceExcelBoolean, coerceTaxRate, sanitizeSku } from "../lib/sanitize";
 
 const prisma = new PrismaClient();
 let passed = 0;
@@ -107,18 +117,13 @@ console.log("\n=== 2. Customer gate + phone-only name ===");
 console.log("\n=== 3. Bulk SKU normalize + defaults ===");
 {
   check("sku trim+upper", sanitizeSku("  hd-001 ") === "HD-001");
-  const missingTax = { taxRate: undefined as unknown, taxInclusive: undefined as unknown };
-  const defaultTax = 5;
-  const taxRate =
-    missingTax.taxRate === undefined || missingTax.taxRate === null || missingTax.taxRate === ""
-      ? defaultTax
-      : Number(missingTax.taxRate);
-  const taxInclusive =
-    missingTax.taxInclusive === undefined || missingTax.taxInclusive === null
-      ? true
-      : Boolean(missingTax.taxInclusive);
-  check("missing taxRate → 5", taxRate === 5);
-  check("missing taxInclusive → true", taxInclusive === true);
+  check("missing taxRate → null then shop default", coerceTaxRate("") === null);
+  check("taxRate 5% → 5", coerceTaxRate("5%") === 5);
+  check("missing taxInclusive → true", coerceExcelBoolean("", true) === true);
+  check("Excel FALSE → exclusive", coerceExcelBoolean("FALSE", true) === false);
+  check("Excel Yes → inclusive", coerceExcelBoolean("Yes", false) === true);
+  check("Excel 0 → false", coerceExcelBoolean(0, true) === false);
+  check("Excel No → false", coerceExcelBoolean("No", true) === false);
 }
 
 console.log("\n=== 4. Partial return proportional VAT ===");
@@ -135,6 +140,75 @@ console.log("\n=== 4. Partial return proportional VAT ===");
   check("return half vat", ret2.taxFils === line.lineTaxFils / 2);
   check("return half total", ret2.totalFils === line.lineTotalFils / 2);
   check("cannot over-return guard", 5 > 4 - 2);
+}
+
+console.log("\n=== 4b. Optional reason + qty=1 full return ===");
+{
+  const emptyReason = processReturnSchema.safeParse({
+    orderId: "o1",
+    returnReason: "",
+    items: [{ orderItemId: "i1", qty: 1 }],
+  });
+  check("schema accepts empty returnReason", emptyReason.success === true);
+
+  const omitted = processReturnSchema.safeParse({
+    orderId: "o1",
+    items: [{ orderItemId: "i1", qty: 1 }],
+  });
+  check("schema accepts omitted returnReason", omitted.success === true);
+
+  const rem = remainingReturnQty(1, 0);
+  check("remaining qty for purchased=1 is 1", rem === 1);
+  check("over-return blocked when remaining=1", 2 > rem);
+
+  const single = calcLineTax({ unitPriceAed: 105, qty: 1, taxRate: 5, taxInclusive: true });
+  const fullRet = proportionalReturnFromSnapshot({
+    soldQty: 1,
+    returnQty: 1,
+    lineBaseExclTaxAed: fromFils(single.lineBaseExclTaxFils),
+    lineTaxAed: fromFils(single.lineTaxFils),
+    lineTotalAed: fromFils(single.lineTotalFils),
+  });
+  check("qty=1 return equals full line VAT", fullRet.taxFils === single.lineTaxFils);
+  check("qty=1 return equals full line total", fullRet.totalFils === single.lineTotalFils);
+
+  check(
+    "full-order return detected for single qty=1",
+    isFullOrderReturn({
+      lines: [{ id: "i1", qty: 1 }],
+      alreadyReturned: {},
+      returnItems: [{ orderItemId: "i1", qty: 1 }],
+    })
+  );
+  check(
+    "never force edit-instead-of-return for qty=1",
+    shouldEditInsteadOfReturn({
+      orderStatus: "COMPLETED",
+      lines: [{ id: "i1", qty: 1 }],
+      returnItems: [{ orderItemId: "i1", qty: 1 }],
+    }) === false
+  );
+
+  // DailySalesSummary: full return zeroes net after prior sale credit
+  const saleGross = fromFils(single.lineTotalFils);
+  const saleVat = fromFils(single.lineTaxFils);
+  const delta = returnDelta({
+    grandTotal: -saleGross,
+    totalTax: -saleVat,
+    packagingGross: 0,
+    packagingTax: 0,
+    extraChargeGross: 0,
+    extraChargeTax: 0,
+  });
+  check("returnDelta increments returnsCount", (delta.returnsCount || 0) === 1);
+  check(
+    "returnDelta nets out sales (sale + return → 0 fils)",
+    single.lineTotalFils + (delta.netSalesFils || 0) === 0
+  );
+  check(
+    "returnDelta nets out VAT (sale + return → 0 fils)",
+    single.lineTaxFils + (delta.totalVatFils || 0) === 0
+  );
 }
 
 console.log("\n=== 5. DB snapshot immutability (live) ===");

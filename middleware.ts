@@ -54,7 +54,7 @@ export async function middleware(req: NextRequest) {
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/favicon") ||
-    pathname.startsWith("/api/health") ||
+    pathname === "/api/health" ||
     pathname.includes(".")
   ) {
     return response;

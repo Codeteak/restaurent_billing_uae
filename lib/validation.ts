@@ -293,8 +293,31 @@ export function getCheckoutBlockReason(input: {
 
 export const loginSchema = z.object({
   email: z.string().email().max(120),
-  password: z.string().min(4).max(128),
+  password: z.string().min(8).max(128),
 });
+
+export const reportRangeSchema = z.object({
+  preset: z.enum(["today", "yesterday", "last7", "month", "custom"]),
+  from: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  to: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+});
+
+/** Allow only same-origin relative paths (block open redirects). */
+export function safeInternalPath(raw: string | null | undefined, fallback = "/pos"): string {
+  if (!raw) return fallback;
+  const path = raw.trim();
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || path.includes(":")) {
+    return fallback;
+  }
+  if (!/^\/[a-zA-Z0-9/_.-]*$/.test(path)) return fallback;
+  return path;
+}
 
 export const pinSwitchSchema = z.object({
   pin: z.string().regex(/^\d{4,6}$/, "PIN must be 4–6 digits"),
@@ -356,7 +379,11 @@ export const returnItemSchema = z.object({
 
 export const processReturnSchema = z.object({
   orderId: z.string().min(1),
-  returnReason: z.string().min(3).max(500),
+  /** Optional — blank / omitted / null is allowed */
+  returnReason: z.preprocess(
+    (v) => (v == null ? "" : String(v).trim()),
+    z.string().max(500)
+  ),
   items: z.array(returnItemSchema).min(1),
 });
 
