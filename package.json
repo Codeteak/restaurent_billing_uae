@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "vercel-build": "node scripts/vercel-build.mjs",
-    "postinstall": "prisma generate",
+    "postinstall": "node -e \"if(process.env.VERCEL){console.log('skip prisma generate on Vercel postinstall');process.exit(0)}\" && prisma generate",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",

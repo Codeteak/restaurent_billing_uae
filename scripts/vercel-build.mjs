@@ -31,6 +31,14 @@ if (!process.env.DATABASE_URL || !process.env.DIRECT_URL) {
   process.exit(1);
 }
 
+console.log("\n==> prisma generate (start)", new Date().toISOString());
 run("npx", ["prisma", "generate"]);
+console.log("==> prisma generate (done)", new Date().toISOString());
+
+console.log("\n==> prisma migrate deploy (start)", new Date().toISOString());
 run("npx", ["prisma", "migrate", "deploy"]);
+console.log("==> prisma migrate deploy (done)", new Date().toISOString());
+
+console.log("\n==> next build (start)", new Date().toISOString());
 run("npx", ["next", "build"]);
+console.log("==> next build (done)", new Date().toISOString());
