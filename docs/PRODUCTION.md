@@ -75,7 +75,7 @@ Also choose:
 2. Framework: **Next.js** (auto).
 3. Root directory: `.`
 4. Build command is already set in `vercel.json` → `npm run vercel-build`  
-   (runs `prisma migrate deploy` then `next build`).
+   (`prisma generate` + `next build`; **migrate is skipped on Vercel** by default — Supabase `:5432` often returns P1001 from Vercel).
 5. **Do not** deploy yet — set env vars first.
 
 ### Environment variables (Production + Preview)
@@ -83,7 +83,7 @@ Also choose:
 | Name | Example / notes | Public? |
 |---|---|---|
 | `DATABASE_URL` | Pooler URI `…:6543/…?pgbouncer=true&connection_limit=1` | **Secret** |
-| `DIRECT_URL` | Direct URI `…:5432/…` | **Secret** |
+| `DIRECT_URL` | Same pooler `:6543` URI on Vercel (avoid `:5432` direct from Vercel) | **Secret** |
 | `SESSION_SECRET` | 64-char hex from step 2 | **Secret** |
 | `APP_TZ` | `Asia/Dubai` | OK |
 | `NEXT_PUBLIC_APP_URL` | `https://your-app.vercel.app` (update after first deploy / custom domain) | Public |
@@ -100,9 +100,9 @@ Never put DB passwords or `SESSION_SECRET` in `NEXT_PUBLIC_*`.
 
 ## 4) First deploy + seed
 
-1. Deploy from Vercel (push to `main` or **Deploy**).
-2. `vercel-build` applies `prisma/migrations` automatically.
-3. Seed users/products **once** from your laptop against **production** DB:
+1. From your laptop (can reach Supabase `:5432`): `npm run db:migrate:deploy` then `npm run db:seed`.
+2. Deploy from Vercel (push to `main` or **Deploy**).
+3. Seed is only needed once; if already seeded, skip:
 
 ```powershell
 # Temporarily point local .env to PRODUCTION URLs (do not commit)
