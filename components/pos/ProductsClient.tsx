@@ -60,6 +60,7 @@ export function ProductsClient() {
   useEffect(() => {
     reload();
     getShopSettingsAction().then((s) => {
+      if (!s) return;
       setSettings(s);
       setForm(emptyForm(s));
     });

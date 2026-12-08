@@ -1,66 +1,62 @@
-import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import type { Role, SessionUser } from "@/lib/types";
-
-const COOKIE = "pos_session";
-const MAX_AGE = 60 * 60 * 12; // 12 hours
-
-function secretKey() {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 16) {
-    throw new Error("SESSION_SECRET must be set (min 16 chars)");
-  }
-  return new TextEncoder().encode(secret);
-}
+import {
+  ACCESS_COOKIE,
+  ACCESS_MAX_AGE,
+  LEGACY_SESSION_COOKIE,
+  REFRESH_COOKIE,
+  REFRESH_MAX_AGE,
+  baseCookieOptions,
+  resolveAuthFromTokens,
+  signAccessToken,
+  signRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+} from "@/lib/auth/tokens";
 
 export async function createSession(user: SessionUser): Promise<void> {
-  const token = await new SignJWT({
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-  })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(`${MAX_AGE}s`)
-    .sign(secretKey());
+  const [access, refresh] = await Promise.all([
+    signAccessToken(user),
+    signRefreshToken(user),
+  ]);
 
   const jar = await cookies();
-  jar.set(COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: MAX_AGE,
-  });
+  jar.set(ACCESS_COOKIE, access, baseCookieOptions(ACCESS_MAX_AGE));
+  jar.set(REFRESH_COOKIE, refresh, baseCookieOptions(REFRESH_MAX_AGE));
+  // Clear legacy cookie if present
+  jar.set(LEGACY_SESSION_COOKIE, "", baseCookieOptions(0));
 }
 
 export async function destroySession(): Promise<void> {
   const jar = await cookies();
-  jar.set(COOKIE, "", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 0,
-  });
+  const clear = baseCookieOptions(0);
+  jar.set(ACCESS_COOKIE, "", clear);
+  jar.set(REFRESH_COOKIE, "", clear);
+  jar.set(LEGACY_SESSION_COOKIE, "", clear);
 }
 
+/**
+ * Read session. Prefer short-lived access token.
+ * If only refresh (or legacy) is valid, rotate cookies when allowed.
+ */
 export async function getSession(): Promise<SessionUser | null> {
   const jar = await cookies();
-  const token = jar.get(COOKIE)?.value;
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, secretKey());
-    return {
-      id: String(payload.id),
-      name: String(payload.name),
-      email: String(payload.email),
-      role: payload.role as Role,
-    };
-  } catch {
-    return null;
+  const access = jar.get(ACCESS_COOKIE)?.value;
+  const refresh = jar.get(REFRESH_COOKIE)?.value;
+  const legacy = jar.get(LEGACY_SESSION_COOKIE)?.value;
+
+  const resolved = await resolveAuthFromTokens({ access, refresh, legacy });
+  if (!resolved) return null;
+
+  if (resolved.needsRefresh) {
+    try {
+      await createSession(resolved.user);
+    } catch {
+      // Cookie mutation may fail in some RSC contexts — middleware will refresh next request.
+    }
   }
+
+  return resolved.user;
 }
 
 export async function requireSession(): Promise<SessionUser> {
@@ -75,4 +71,26 @@ export async function requireRole(roles: Role[]): Promise<SessionUser> {
   return session;
 }
 
-export { COOKIE as SESSION_COOKIE_NAME };
+/** Helpers for server actions that need to inspect tokens without rotating. */
+export async function peekAccessUser(): Promise<SessionUser | null> {
+  const jar = await cookies();
+  const access = jar.get(ACCESS_COOKIE)?.value;
+  if (!access) return null;
+  return verifyAccessToken(access);
+}
+
+export async function peekRefreshUser(): Promise<SessionUser | null> {
+  const jar = await cookies();
+  const refresh = jar.get(REFRESH_COOKIE)?.value;
+  if (!refresh) return null;
+  return verifyRefreshToken(refresh);
+}
+
+export {
+  ACCESS_COOKIE as SESSION_COOKIE_NAME,
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  LEGACY_SESSION_COOKIE,
+  ACCESS_MAX_AGE,
+  REFRESH_MAX_AGE,
+};

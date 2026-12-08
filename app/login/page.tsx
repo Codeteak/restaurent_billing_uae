@@ -2,31 +2,55 @@
 
 import { Suspense, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { loginAction } from "@/app/actions/auth";
+import { cashierLoginAction, shopLoginAction } from "@/app/actions/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
+import { Store, UserRound } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+type LoginMode = "shop" | "cashier";
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
+  const nextPath = params.get("next") || "/pos";
+
+  const [mode, setMode] = useState<LoginMode>("shop");
   const [email, setEmail] = useState("admin@yaadro.ae");
-  const [password, setPassword] = useState("admin123");
+  const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
   const [pending, start] = useTransition();
 
-  const onSubmit = (e: React.FormEvent) => {
+  const goIn = (name: string) => {
+    toast.success(`Welcome, ${name}`);
+    router.replace(nextPath);
+    router.refresh();
+  };
+
+  const onShopSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     start(async () => {
-      const res = await loginAction({ email, password });
+      const res = await shopLoginAction({ email, password });
       if (!res.ok) {
         toast.error(res.error);
         return;
       }
-      toast.success(`Welcome, ${res.user.name}`);
-      router.replace(params.get("next") || "/pos");
-      router.refresh();
+      goIn(res.user.name);
+    });
+  };
+
+  const onCashierSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    start(async () => {
+      const res = await cashierLoginAction({ pin });
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      goIn(res.user.name);
     });
   };
 
@@ -35,42 +59,91 @@ function LoginForm() {
       <CardHeader>
         <CardTitle className="text-2xl">Yaadro Kitchen POS</CardTitle>
         <CardDescription>
-          UAE restaurant billing — sign in as Owner/Admin. Cashiers can switch later with PIN.
+          Choose how you sign in. Sessions use a short access token plus a refresh token.
         </CardDescription>
       </CardHeader>
-      <CardContent>
-        <form onSubmit={onSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="email">Email</Label>
-            <Input
-              id="email"
-              type="email"
-              autoComplete="username"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="h-11"
-              required
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="password">Password</Label>
-            <Input
-              id="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="h-11"
-              required
-            />
-          </div>
-          <Button type="submit" className="w-full h-11" disabled={pending}>
-            {pending ? "Signing in…" : "Sign in"}
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            type="button"
+            variant={mode === "shop" ? "default" : "outline"}
+            className={cn("h-11", mode === "shop" && "bg-emerald-700 hover:bg-emerald-800")}
+            onClick={() => setMode("shop")}
+          >
+            <Store className="size-4 mr-1.5" />
+            Shop / Admin
           </Button>
-          <p className="text-xs text-muted-foreground text-center">
-            Demo: admin@yaadro.ae / admin123 · Cashier PINs 1234 / 5678
-          </p>
-        </form>
+          <Button
+            type="button"
+            variant={mode === "cashier" ? "default" : "outline"}
+            className={cn("h-11", mode === "cashier" && "bg-emerald-700 hover:bg-emerald-800")}
+            onClick={() => setMode("cashier")}
+          >
+            <UserRound className="size-4 mr-1.5" />
+            Cashier
+          </Button>
+        </div>
+
+        {mode === "shop" ? (
+          <form onSubmit={onShopSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="email">Shop email</Label>
+              <Input
+                id="email"
+                type="email"
+                autoComplete="username"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="h-11"
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password">Password</Label>
+              <Input
+                id="password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="h-11"
+                required
+              />
+            </div>
+            <Button type="submit" className="w-full h-11 bg-emerald-700 hover:bg-emerald-800" disabled={pending}>
+              {pending ? "Signing in…" : "Sign in to shop"}
+            </Button>
+          </form>
+        ) : (
+          <form onSubmit={onCashierSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="pin">Cashier PIN</Label>
+              <Input
+                id="pin"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="4–6 digit PIN"
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                className="h-14 text-center text-2xl tracking-[0.4em]"
+                required
+                minLength={4}
+                maxLength={6}
+              />
+            </div>
+            <Button
+              type="submit"
+              className="w-full h-11 bg-emerald-700 hover:bg-emerald-800"
+              disabled={pending || pin.length < 4}
+            >
+              {pending ? "Signing in…" : "Sign in as cashier"}
+            </Button>
+          </form>
+        )}
+
+        <p className="text-xs text-muted-foreground text-center">
+          Shop login is for owners/admins. Cashiers use PIN only — no email required.
+        </p>
       </CardContent>
     </Card>
   );

@@ -38,11 +38,14 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ### Demo logins
 
-| Role | Email | Secret |
-|------|-------|--------|
-| Admin / Owner | `admin@yaadro.ae` | `admin123` |
-| Cashier One | PIN switch | `1234` |
-| Cashier Two | PIN switch | `5678` |
+Login page has **Shop / Admin** and **Cashier** modes.
+
+| Mode | Credentials |
+|------|-------------|
+| Shop / Admin | `admin@yaadro.ae` + `SEED_ADMIN_PASSWORD` (local default `admin123`) |
+| Cashier | PIN only (`SEED_CASHIER_PIN`, local default `1234`) |
+
+Sessions: short-lived **access** JWT (15m) + **refresh** JWT (7d), rotated in middleware.
 
 ## Features
 

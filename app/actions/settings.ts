@@ -33,14 +33,22 @@ function mapSettings(row: {
   };
 }
 
-export async function getShopSettingsAction(): Promise<ShopSettingsDTO> {
-  await requireSession();
-  const row =
-    (await prisma.shopSettings.findUnique({ where: { id: "default" } })) ??
-    (await prisma.shopSettings.create({
-      data: { id: "default" },
-    }));
-  return mapSettings(row);
+export async function getShopSettingsAction(): Promise<ShopSettingsDTO | null> {
+  try {
+    await requireSession();
+  } catch {
+    return null;
+  }
+  try {
+    const row =
+      (await prisma.shopSettings.findUnique({ where: { id: "default" } })) ??
+      (await prisma.shopSettings.create({
+        data: { id: "default" },
+      }));
+    return mapSettings(row);
+  } catch {
+    return null;
+  }
 }
 
 export async function updateShopSettingsAction(input: unknown) {

@@ -6,7 +6,7 @@ const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 /**
  * Refresh Supabase auth cookies on each request.
- * POS still uses jose `pos_session` for RBAC — this only keeps Supabase SSR in sync.
+ * POS uses jose access/refresh cookies for RBAC — this only keeps Supabase SSR in sync.
  */
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({

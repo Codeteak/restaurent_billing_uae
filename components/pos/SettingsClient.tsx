@@ -14,7 +14,10 @@ export function SettingsClient() {
 
   useEffect(() => {
     getShopSettingsAction()
-      .then(setForm)
+      .then((s) => {
+        if (s) setForm(s);
+        else toast.error("Failed to load settings");
+      })
       .catch(() => toast.error("Failed to load settings"));
   }, []);
 

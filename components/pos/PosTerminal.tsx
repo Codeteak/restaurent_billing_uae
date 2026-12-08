@@ -64,7 +64,9 @@ export function PosTerminal() {
       })
       .catch(() => toast.error("Catalog sync failed — using local cache if available"));
     getShopSettingsAction()
-      .then((s) => setSettings(mergePrintSettings(s)))
+      .then((s) => {
+        if (s) setSettings(mergePrintSettings(s));
+      })
       .catch(() => null);
 
     const unsub = subscribeCatalog(() => {

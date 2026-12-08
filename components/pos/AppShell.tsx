@@ -103,7 +103,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Switch cashier / admin</DialogTitle>
+                  <DialogTitle>Switch user</DialogTitle>
                 </DialogHeader>
                 <div className="space-y-4">
                   <div>
