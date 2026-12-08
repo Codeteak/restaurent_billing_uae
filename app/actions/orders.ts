@@ -1,0 +1,626 @@
+"use server";
+
+import { prisma } from "@/lib/db/prisma";
+import { requireSession } from "@/lib/auth/session";
+import {
+  createOrderSchema,
+  editOrderSchema,
+  processReturnSchema,
+  voidOrderSchema,
+  validateCustomerCheckout,
+} from "@/lib/validation";
+import { sanitizeMultiline, sanitizeText } from "@/lib/sanitize";
+import { calcLineTax, fromFils, proportionalReturnFromSnapshot, sumOrderTax } from "@/lib/tax/vat";
+import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
+import { dubaiDateKey } from "@/lib/timezone";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import type { KotLineDiff, OrderDTO, PaymentMethod } from "@/lib/types";
+import { Prisma } from "@prisma/client";
+
+type OrderItemRow = {
+  id: string;
+  productId: string | null;
+  sku: string;
+  name: string;
+  nameAlt: string | null;
+  unitPrice: Prisma.Decimal;
+  taxRate: Prisma.Decimal;
+  taxInclusive: boolean;
+  qty: number;
+  lineBaseExclTax: Prisma.Decimal;
+  lineTax: Prisma.Decimal;
+  lineTotal: Prisma.Decimal;
+};
+
+function mapOrder(
+  order: {
+    id: string;
+    orderNumber: string;
+    tokenNumber: number;
+    status: OrderDTO["status"];
+    paymentMethod: PaymentMethod;
+    customerName: string | null;
+    customerPhone: string | null;
+    kitchenNotes: string | null;
+    subtotalExclTax: Prisma.Decimal;
+    totalTax: Prisma.Decimal;
+    grandTotal: Prisma.Decimal;
+    createdAt: Date;
+    updatedAt: Date;
+    createdBy?: { name: string } | null;
+    items: OrderItemRow[];
+  },
+  returnedByItemId?: Map<string, number>
+): OrderDTO {
+  return {
+    id: order.id,
+    orderNumber: order.orderNumber,
+    tokenNumber: order.tokenNumber,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    kitchenNotes: order.kitchenNotes,
+    subtotalExclTax: decimalToString(order.subtotalExclTax),
+    totalTax: decimalToString(order.totalTax),
+    grandTotal: decimalToString(order.grandTotal),
+    createdAt: order.createdAt.toISOString(),
+    updatedAt: order.updatedAt.toISOString(),
+    createdByName: order.createdBy?.name,
+    items: order.items.map((i) => {
+      const returnedQty = returnedByItemId?.get(i.id) ?? 0;
+      return {
+        id: i.id,
+        productId: i.productId,
+        sku: i.sku,
+        name: i.name,
+        nameAlt: i.nameAlt,
+        unitPrice: decimalToString(i.unitPrice),
+        taxRate: decimalToString(i.taxRate),
+        taxInclusive: i.taxInclusive,
+        qty: i.qty,
+        returnedQty,
+        remainingQty: Math.max(0, i.qty - returnedQty),
+        lineBaseExclTax: decimalToString(i.lineBaseExclTax),
+        lineTax: decimalToString(i.lineTax),
+        lineTotal: decimalToString(i.lineTotal),
+      };
+    }),
+  };
+}
+
+function buildLineRows(
+  items: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    nameAlt?: string | null;
+    unitPrice: number;
+    taxRate: number;
+    taxInclusive: boolean;
+    qty: number;
+  }>
+) {
+  const taxLines = items.map((item) =>
+    calcLineTax({
+      unitPriceAed: item.unitPrice,
+      qty: item.qty,
+      taxRate: item.taxRate,
+      taxInclusive: item.taxInclusive,
+    })
+  );
+  const totals = sumOrderTax(taxLines);
+  const rows = items.map((item, idx) => {
+    const t = taxLines[idx];
+    return {
+      productId: item.productId,
+      sku: item.sku,
+      name: item.name,
+      nameAlt: item.nameAlt ?? null,
+      unitPrice: filsToDecimal(t.unitPriceFils),
+      taxRate: new Prisma.Decimal(Number(item.taxRate).toFixed(2)),
+      taxInclusive: item.taxInclusive,
+      qty: item.qty,
+      lineBaseExclTax: filsToDecimal(t.lineBaseExclTaxFils),
+      lineTax: filsToDecimal(t.lineTaxFils),
+      lineTotal: filsToDecimal(t.lineTotalFils),
+    };
+  });
+  return {
+    rows,
+    subtotalExclTax: filsToDecimal(totals.subtotalExclTaxFils),
+    totalTax: filsToDecimal(totals.totalTaxFils),
+    grandTotal: filsToDecimal(totals.grandTotalFils),
+  };
+}
+
+/** Enforce catalog price/tax for active products — prevents client price tampering. */
+async function authorizeCartItems(
+  items: Array<{
+    productId: string;
+    sku: string;
+    name: string;
+    nameAlt?: string | null;
+    unitPrice: number;
+    taxRate: number;
+    taxInclusive: boolean;
+    qty: number;
+  }>
+): Promise<{ ok: true; items: typeof items } | { ok: false; error: string }> {
+  const ids = items.map((i) => i.productId).filter(Boolean);
+  const skus = items.map((i) => i.sku).filter(Boolean);
+  const products = await prisma.product.findMany({
+    where: {
+      OR: [{ id: { in: ids } }, { sku: { in: skus } }],
+      isActive: true,
+    },
+  });
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const bySku = new Map(products.map((p) => [p.sku, p]));
+
+  const authorized = [];
+  for (const line of items) {
+    const product = byId.get(line.productId) || bySku.get(line.sku);
+    if (!product) {
+      return { ok: false, error: `Product not found or inactive: ${line.sku || line.name}` };
+    }
+    authorized.push({
+      productId: product.id,
+      sku: product.sku,
+      name: product.name,
+      nameAlt: product.nameAlt,
+      unitPrice: decimalToNumber(product.price),
+      taxRate: decimalToNumber(product.taxRate),
+      taxInclusive: product.taxInclusive,
+      qty: line.qty,
+    });
+  }
+  return { ok: true, items: authorized };
+}
+
+async function returnedQtyByOrderItem(orderId: string): Promise<Map<string, number>> {
+  const returns = await prisma.return.findMany({
+    where: { orderId },
+    include: { items: true },
+  });
+  const map = new Map<string, number>();
+  for (const ret of returns) {
+    for (const ri of ret.items) {
+      map.set(ri.orderItemId, (map.get(ri.orderItemId) || 0) + ri.qty);
+    }
+  }
+  return map;
+}
+
+function computeKotDiffs(
+  before: Array<{ sku: string; name: string; nameAlt: string | null; qty: number }>,
+  after: Array<{ sku: string; name: string; nameAlt?: string | null; qty: number }>
+): KotLineDiff[] {
+  const map = new Map(before.map((b) => [b.sku, b]));
+  const diffs: KotLineDiff[] = [];
+  const seen = new Set<string>();
+
+  for (const a of after) {
+    seen.add(a.sku);
+    const prev = map.get(a.sku);
+    if (!prev) {
+      diffs.push({ sku: a.sku, name: a.name, nameAlt: a.nameAlt, qty: a.qty, change: "ADDED" });
+    } else if (a.qty > prev.qty) {
+      diffs.push({
+        sku: a.sku,
+        name: a.name,
+        nameAlt: a.nameAlt,
+        qty: a.qty,
+        previousQty: prev.qty,
+        change: "INCREASED",
+      });
+    } else if (a.qty < prev.qty) {
+      diffs.push({
+        sku: a.sku,
+        name: a.name,
+        nameAlt: a.nameAlt,
+        qty: a.qty,
+        previousQty: prev.qty,
+        change: "DECREASED",
+      });
+    } else {
+      diffs.push({
+        sku: a.sku,
+        name: a.name,
+        nameAlt: a.nameAlt,
+        qty: a.qty,
+        previousQty: prev.qty,
+        change: "UNCHANGED",
+      });
+    }
+  }
+
+  for (const b of before) {
+    if (!seen.has(b.sku)) {
+      diffs.push({
+        sku: b.sku,
+        name: b.name,
+        nameAlt: b.nameAlt,
+        qty: 0,
+        previousQty: b.qty,
+        change: "REMOVED",
+      });
+    }
+  }
+  return diffs;
+}
+
+export async function createOrderAction(input: unknown) {
+  const user = await requireSession();
+  const rl = rateLimit(`order-create:${user.id}`, 60, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const parsed = createOrderSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid order" };
+  }
+
+  const customer = validateCustomerCheckout({
+    name: parsed.data.customerName || "",
+    phone: parsed.data.customerPhone || "",
+  });
+  if (!customer.valid) {
+    return { ok: false as const, error: customer.message || "Customer required" };
+  }
+
+  const authorized = await authorizeCartItems(parsed.data.items);
+  if (!authorized.ok) return { ok: false as const, error: authorized.error };
+
+  const built = buildLineRows(authorized.items);
+  const dateKey = dubaiDateKey();
+
+  const order = await prisma.$transaction(async (tx) => {
+    const counter = await tx.orderCounter.upsert({
+      where: { dateKey },
+      create: { dateKey, lastOrderSeq: 1, lastToken: 1 },
+      update: { lastOrderSeq: { increment: 1 }, lastToken: { increment: 1 } },
+    });
+
+    const orderNumber = `${dateKey}-${String(counter.lastOrderSeq).padStart(4, "0")}`;
+    const created = await tx.order.create({
+      data: {
+        orderNumber,
+        tokenNumber: counter.lastToken,
+        status: "COMPLETED",
+        paymentMethod: parsed.data.paymentMethod,
+        customerName: customer.name ?? null,
+        customerPhone: customer.phone ?? null,
+        kitchenNotes: parsed.data.kitchenNotes
+          ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
+          : null,
+        subtotalExclTax: built.subtotalExclTax,
+        totalTax: built.totalTax,
+        grandTotal: built.grandTotal,
+        createdById: user.id,
+        items: { create: built.rows },
+      },
+      include: { items: true, createdBy: { select: { name: true } } },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "ORDER_CREATE",
+        entityType: "Order",
+        entityId: created.id,
+        afterJson: { orderNumber: created.orderNumber, grandTotal: String(created.grandTotal) },
+      },
+    });
+
+    return created;
+  });
+
+  return {
+    ok: true as const,
+    order: mapOrder(order),
+    print: { customer: true, kot: true, kotMode: "NEW" as const },
+  };
+}
+
+export async function editOrderAction(input: unknown) {
+  const user = await requireSession();
+  const rl = rateLimit(`order-edit:${user.id}`, 60, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const parsed = editOrderSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid edit" };
+  }
+
+  const customer = validateCustomerCheckout({
+    name: parsed.data.customerName || "",
+    phone: parsed.data.customerPhone || "",
+  });
+  if (!customer.valid) {
+    return { ok: false as const, error: customer.message || "Customer required" };
+  }
+
+  const existing = await prisma.order.findUnique({
+    where: { id: parsed.data.orderId },
+    include: { items: true, createdBy: { select: { name: true } } },
+  });
+  if (!existing) return { ok: false as const, error: "Order not found" };
+  if (
+    existing.status === "VOID" ||
+    existing.status === "RETURNED" ||
+    existing.status === "PARTIALLY_RETURNED"
+  ) {
+    return { ok: false as const, error: "Cannot edit voided or returned orders" };
+  }
+
+  const authorized = await authorizeCartItems(parsed.data.items);
+  if (!authorized.ok) return { ok: false as const, error: authorized.error };
+
+  const built = buildLineRows(authorized.items);
+  const diffs = computeKotDiffs(
+    existing.items.map((i) => ({
+      sku: i.sku,
+      name: i.name,
+      nameAlt: i.nameAlt,
+      qty: i.qty,
+    })),
+    authorized.items
+  );
+
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
+    const order = await tx.order.update({
+      where: { id: existing.id },
+      data: {
+        status: "EDITED",
+        paymentMethod: parsed.data.paymentMethod,
+        customerName: customer.name ?? null,
+        customerPhone: customer.phone ?? null,
+        kitchenNotes: parsed.data.kitchenNotes
+          ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
+          : null,
+        subtotalExclTax: built.subtotalExclTax,
+        totalTax: built.totalTax,
+        grandTotal: built.grandTotal,
+        updatedById: user.id,
+        items: { create: built.rows },
+      },
+      include: { items: true, createdBy: { select: { name: true } } },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "ORDER_EDIT",
+        entityType: "Order",
+        entityId: order.id,
+        beforeJson: {
+          itemCount: existing.items.length,
+          subtotalExclTax: decimalToString(existing.subtotalExclTax),
+          totalTax: decimalToString(existing.totalTax),
+          grandTotal: decimalToString(existing.grandTotal),
+        },
+        afterJson: {
+          itemCount: order.items.length,
+          subtotalExclTax: decimalToString(order.subtotalExclTax),
+          totalTax: decimalToString(order.totalTax),
+          grandTotal: decimalToString(order.grandTotal),
+          diffs: diffs as unknown as Prisma.InputJsonValue,
+        },
+      },
+    });
+
+    return order;
+  });
+
+  return {
+    ok: true as const,
+    order: mapOrder(updated),
+    kotDiffs: diffs,
+    print: { customer: false, kot: true, kotMode: "REVISED" as const },
+  };
+}
+
+export async function voidOrderAction(input: unknown) {
+  const user = await requireSession();
+  const rl = rateLimit(`order-void:${user.id}`, 30, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const parsed = voidOrderSchema.safeParse(input);
+  if (!parsed.success) return { ok: false as const, error: "Reason required" };
+
+  const existing = await prisma.order.findUnique({ where: { id: parsed.data.orderId } });
+  if (!existing) return { ok: false as const, error: "Order not found" };
+  if (existing.status === "VOID") return { ok: false as const, error: "Already voided" };
+
+  const order = await prisma.order.update({
+    where: { id: existing.id },
+    data: { status: "VOID", updatedById: user.id },
+    include: { items: true, createdBy: { select: { name: true } } },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: user.id,
+      action: "ORDER_VOID",
+      entityType: "Order",
+      entityId: order.id,
+      reason: sanitizeText(parsed.data.reason, 500),
+      beforeJson: { status: existing.status },
+      afterJson: { status: "VOID" },
+    },
+  });
+
+  return { ok: true as const, order: mapOrder(order), print: { customer: false, kot: false } };
+}
+
+export async function processReturnAction(input: unknown) {
+  const user = await requireSession();
+  const rl = rateLimit(`order-return:${user.id}`, 30, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const parsed = processReturnSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid return" };
+  }
+
+  const order = await prisma.order.findUnique({
+    where: { id: parsed.data.orderId },
+    include: { items: true, createdBy: { select: { name: true } } },
+  });
+  if (!order) return { ok: false as const, error: "Order not found" };
+  if (order.status === "VOID" || order.status === "RETURNED") {
+    return { ok: false as const, error: "Cannot return this order" };
+  }
+
+  const alreadyReturned = await returnedQtyByOrderItem(order.id);
+  const itemMap = new Map(order.items.map((i) => [i.id, i]));
+  const returnRows: Array<{
+    orderItemId: string;
+    sku: string;
+    name: string;
+    qty: number;
+    lineBaseExclTax: Prisma.Decimal;
+    lineTax: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+  }> = [];
+
+  for (const r of parsed.data.items) {
+    const oi = itemMap.get(r.orderItemId);
+    if (!oi) return { ok: false as const, error: "Invalid order item" };
+    const prior = alreadyReturned.get(oi.id) || 0;
+    const remaining = oi.qty - prior;
+    if (r.qty > remaining) {
+      return {
+        ok: false as const,
+        error: `Return qty exceeds remaining for ${oi.name} (remaining ${remaining})`,
+      };
+    }
+
+    // Proportional refund of frozen line snapshot (exact fils half-up)
+    const prop = proportionalReturnFromSnapshot({
+      soldQty: oi.qty,
+      returnQty: r.qty,
+      lineBaseExclTaxAed: decimalToNumber(oi.lineBaseExclTax),
+      lineTaxAed: decimalToNumber(oi.lineTax),
+      lineTotalAed: decimalToNumber(oi.lineTotal),
+    });
+
+    returnRows.push({
+      orderItemId: oi.id,
+      sku: oi.sku,
+      name: oi.name,
+      qty: r.qty,
+      lineBaseExclTax: new Prisma.Decimal((-fromFils(prop.baseFils)).toFixed(2)),
+      lineTax: new Prisma.Decimal((-fromFils(prop.taxFils)).toFixed(2)),
+      lineTotal: new Prisma.Decimal((-fromFils(prop.totalFils)).toFixed(2)),
+    });
+  }
+
+  const subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
+  const totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
+  const grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
+
+  // Cumulative full return: every line's prior + this request covers sold qty
+  const fullReturn = order.items.every((oi) => {
+    const prior = alreadyReturned.get(oi.id) || 0;
+    const req = parsed.data.items.find((x) => x.orderItemId === oi.id);
+    const thisQty = req?.qty || 0;
+    return prior + thisQty >= oi.qty;
+  });
+
+  const reason = sanitizeMultiline(parsed.data.returnReason, 500);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const ret = await tx.return.create({
+      data: {
+        orderId: order.id,
+        returnReason: reason,
+        subtotalExclTax,
+        totalTax,
+        grandTotal,
+        createdById: user.id,
+        items: { create: returnRows },
+      },
+      include: { items: true },
+    });
+
+    const updated = await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: fullReturn ? "RETURNED" : "PARTIALLY_RETURNED",
+        updatedById: user.id,
+      },
+      include: { items: true, createdBy: { select: { name: true } } },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "ORDER_RETURN",
+        entityType: "Order",
+        entityId: order.id,
+        reason,
+        afterJson: { returnId: ret.id, fullReturn, grandTotal },
+      },
+    });
+
+    return { ret, updated };
+  });
+
+  const returnedMap = await returnedQtyByOrderItem(order.id);
+
+  return {
+    ok: true as const,
+    order: mapOrder(result.updated, returnedMap),
+    returnId: result.ret.id,
+    returnTotals: {
+      subtotalExclTax: Number(subtotalExclTax).toFixed(2),
+      totalTax: Number(totalTax).toFixed(2),
+      grandTotal: Number(grandTotal).toFixed(2),
+    },
+    print: { customer: false, kot: false, returnReceipt: false },
+  };
+}
+
+export async function getOrderAction(id: string) {
+  await requireSession();
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: { items: true, createdBy: { select: { name: true } } },
+  });
+  if (!order) return null;
+  const returnedMap = await returnedQtyByOrderItem(order.id);
+  return mapOrder(order, returnedMap);
+}
+
+export async function listOrdersAction(opts: {
+  cursor?: string | null;
+  limit?: number;
+  q?: string;
+}) {
+  await requireSession();
+  const limit = Math.min(opts.limit ?? 20, 50);
+  const orders = await prisma.order.findMany({
+    where: opts.q
+      ? {
+          OR: [
+            { orderNumber: { contains: opts.q, mode: "insensitive" } },
+            { customerName: { contains: opts.q, mode: "insensitive" } },
+            { customerPhone: { contains: opts.q } },
+          ],
+        }
+      : undefined,
+    take: limit + 1,
+    ...(opts.cursor ? { skip: 1, cursor: { id: opts.cursor } } : {}),
+    orderBy: { createdAt: "desc" },
+    include: { items: true, createdBy: { select: { name: true } } },
+  });
+
+  const hasMore = orders.length > limit;
+  const page = hasMore ? orders.slice(0, limit) : orders;
+  return {
+    orders: page.map((o) => mapOrder(o)),
+    nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
+  };
+}

@@ -1,32 +1,15 @@
 import { NextResponse } from "next/server";
-import type { Bill } from "@/lib/types";
-import { normalizeIndianPhone } from "@/lib/validation";
+import type { OrderDTO } from "@/lib/types";
+import { normalizeCustomerPhone } from "@/lib/validation";
+import { getSession } from "@/lib/auth/session";
 
-function buildYaadroPayload(bill: Bill, shopId: string) {
-  const rawPhone = bill.customer.phone || "";
-  const customer_phone_number = normalizeIndianPhone(rawPhone) || rawPhone;
-
-  return {
-    shop_id: shopId,
-    bill_no: bill.invoiceNumber,
-    customer_name: (bill.customer.name || "").trim(),
-    customer_phone_number,
-    address: bill.customer.address || "",
-    total_amount: Number(bill.total),
-    items: bill.items.map((item) => ({
-      item_name: item.name,
-      quantity: item.qty,
-      price: Number(item.rate),
-      totalamount: Number(item.amount),
-      vat: Number(item.gstAmount),
-    })),
-    // Optional/defaults (backend accepts these if provided)
-    urgency: "Normal",
-    payment_mode: "cash",
-  };
-}
-
+/** Optional Yaadro bridge — maps POS order DTO to Yaadro create-order payload. */
 export async function POST(request: Request) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const shopId = process.env.YAADRO_SHOP_ID;
   const apiKey = process.env.YAADRO_ADMIN_API_KEY;
   const pythonBaseUrl = (
@@ -44,51 +27,48 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as Bill & { date?: string };
-    const bill: Bill = {
-      invoiceNumber: body.invoiceNumber,
-      date: body.date ? new Date(body.date) : new Date(),
-      customer: body.customer,
-      items: body.items,
-      subtotal: Number(body.subtotal),
-      tax: Number(body.tax),
-      total: Number(body.total),
+    const order = (await request.json()) as OrderDTO;
+    const phone = order.customerPhone ? normalizeCustomerPhone(order.customerPhone) : "";
+
+    const payload = {
+      shop_id: shopId,
+      bill_no: order.orderNumber,
+      customer_name: (order.customerName || "").trim(),
+      customer_phone_number: phone.replace(/^\+/, "") || phone,
+      address: "",
+      total_amount: Number(order.grandTotal),
+      items: (order.items || []).map((item) => ({
+        item_name: item.name,
+        quantity: item.qty,
+        price: Number(item.unitPrice),
+        totalamount: Number(item.lineTotal),
+        vat: Number(item.lineTax),
+      })),
+      urgency: "Normal",
+      payment_mode: order.paymentMethod === "CARD" ? "card" : "cash",
     };
 
-    const payload = buildYaadroPayload(bill, shopId);
-    const url = `${pythonBaseUrl}${endpointPath.startsWith("/") ? "" : "/"}${endpointPath}`;
-    const res = await fetch(url, {
+    const res = await fetch(`${pythonBaseUrl}${endpointPath}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Api-Key": apiKey,
-        // recommended by backend to relax some security checks
-        "User-Agent": "python-requests/2.31.0",
+        "X-API-Key": apiKey,
       },
       body: JSON.stringify(payload),
     });
 
-    const text = await res.text();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      console.error("Yaadro API error:", res.status, text);
       return NextResponse.json(
-        { error: "Yaadro order failed", details: text },
-        { status: res.status >= 500 ? 502 : 400 }
+        { error: (data as { error?: string }).error || "Yaadro request failed", details: data },
+        { status: res.status }
       );
     }
-
-    let data: unknown;
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch {
-      data = { raw: text };
-    }
-    return NextResponse.json(data);
+    return NextResponse.json({ ok: true, data });
   } catch (e) {
-    console.error("POST /api/yaadro/order error:", e);
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : "Bad request" },
-      { status: 400 }
+      { error: e instanceof Error ? e.message : "Yaadro proxy failed" },
+      { status: 500 }
     );
   }
 }

@@ -1,15 +1,31 @@
-import Dexie, { Table } from 'dexie';
-import { Bill } from './types';
+"use client";
 
-export class BillingDB extends Dexie {
-    bills!: Table<Bill, string>; // Primary key is invoiceNumber (string)
+import Dexie, { type Table } from "dexie";
+import type { OrderDTO, PosProduct } from "@/lib/types";
 
-    constructor() {
-        super('BillingDB');
-        this.version(1).stores({
-            bills: 'invoiceNumber, date, customer.name' // Primary key and indexed props
-        });
-    }
+export type SyncMeta = { id: string; catalogLastSync: string | null };
+export type OutboxItem = {
+  id?: number;
+  type: "CREATE_ORDER" | "EDIT_ORDER";
+  payload: unknown;
+  createdAt: string;
+};
+
+export class PosDB extends Dexie {
+  products!: Table<PosProduct, string>;
+  syncMeta!: Table<SyncMeta, string>;
+  orderOutbox!: Table<OutboxItem, number>;
+  ordersCache!: Table<OrderDTO, string>;
+
+  constructor() {
+    super("UaePosDB");
+    this.version(1).stores({
+      products: "id, sku, category, name, updatedAt, isActive",
+      syncMeta: "id",
+      orderOutbox: "++id, type, createdAt",
+      ordersCache: "id, orderNumber, createdAt, status",
+    });
+  }
 }
 
-export const db = new BillingDB();
+export const posDb = typeof window !== "undefined" ? new PosDB() : (null as unknown as PosDB);

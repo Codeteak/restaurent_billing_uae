@@ -1,36 +1,70 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Yaadro Kitchen POS (UAE)
 
-## Getting Started
+Production-oriented single-shop restaurant POS for the UAE: AED billing, 5% VAT (inclusive/exclusive), KOT + tax invoice printing, bulk catalog, and daily sales reports.
 
-First, run the development server:
+## Stack
+
+- Next.js App Router + TypeScript + Tailwind + shadcn/ui
+- Prisma + PostgreSQL (Supabase / Neon / local Docker)
+- Dexie IndexedDB + in-memory catalog for zero-latency POS taps
+- Web Bluetooth ESC/POS + system print fallback (58mm / 80mm)
+
+## Quick start
+
+### 1) Environment
+
+Copy `.env.example` → `.env` / `.env.local` and set:
+
+- `DATABASE_URL` / `DIRECT_URL` (Postgres)
+- `SESSION_SECRET` (min 16 chars)
+- `APP_TZ=Asia/Dubai`
+
+### 2) Local Postgres (Docker)
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+docker compose up -d
+# Postgres is exposed on localhost:5435 (avoids clashes with other local DBs)
+npm run db:setup
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### 3) Run
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm install
+npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Open [http://localhost:3000](http://localhost:3000).
 
-## Learn More
+### Demo logins
 
-To learn more about Next.js, take a look at the following resources:
+| Role | Email | Secret |
+|------|-------|--------|
+| Admin / Owner | `admin@yaadro.ae` | `admin123` |
+| Cashier One | PIN switch | `1234` |
+| Cashier Two | PIN switch | `5678` |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Features
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Responsive POS (desktop split / tablet drawer / mobile cart bar)
+- Customer **name OR phone** required; **CARD** default payment
+- Create bill → auto Customer Tax Invoice + KOT
+- Edit order → auto revised KOT; optional customer copy
+- Return / void with audit logs; optional return receipt
+- 80+ UAE restaurant seed products (EN + Arabic)
+- Bulk CSV / XLSX / JSON upsert by SKU
+- Reports: KPIs, Card vs Cash vs Returns, product ranking, CSV + Z-report
 
-## Deploy on Vercel
+## Scripts
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `npm run dev` — development server
+- `npm run build` — prisma generate + next build
+- `npm test` — VAT fils engine unit tests
+- `npm run db:setup` — db push + seed
+- `npm run db:seed` — seed only
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Free-tier notes
+
+- Use Supabase **pooler** URL with `?pgbouncer=true&connection_limit=1`
+- Catalog sync is delta (`updatedAt > lastSync`); billing taps never hit Postgres per item
+- Orders/history use cursor pagination; reports use aggregated reads

@@ -1,20 +1,17 @@
-import type { Bill } from "./types";
+import type { OrderDTO } from "./types";
 
-/** Send order to Yaadro when user prints/downloads bill. Call from client when PDF download is triggered. */
-export async function sendOrderToYaadro(bill: Bill): Promise<{ ok: boolean; error?: string }> {
+/** Optional: send completed POS order to Yaadro (non-blocking). */
+export async function sendOrderToYaadro(order: OrderDTO): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch("/api/yaadro/order", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...bill,
-        date: bill.date instanceof Date ? bill.date.toISOString() : bill.date,
-      }),
+      body: JSON.stringify(order),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       const msg =
-        (data as { error?: string; details?: string }).error ||
+        (data as { error?: string }).error ||
         (data as { message?: string }).message ||
         res.statusText;
       return { ok: false, error: msg };

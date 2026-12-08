@@ -1,0 +1,290 @@
+"use server";
+
+import { prisma } from "@/lib/db/prisma";
+import { requireRole, requireSession } from "@/lib/auth/session";
+import { productInputSchema } from "@/lib/validation";
+import { sanitizeSku, sanitizeText, sanitizeMultiline } from "@/lib/sanitize";
+import { decimalToNumber } from "@/lib/money";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import type { PosProduct } from "@/lib/types";
+import { Prisma } from "@prisma/client";
+
+function mapProduct(p: {
+  id: string;
+  sku: string;
+  name: string;
+  nameAlt: string | null;
+  category: string;
+  price: Prisma.Decimal;
+  taxRate: Prisma.Decimal;
+  taxInclusive: boolean;
+  isActive: boolean;
+  description: string | null;
+  updatedAt: Date;
+}): PosProduct {
+  return {
+    id: p.id,
+    sku: p.sku,
+    name: p.name,
+    nameAlt: p.nameAlt,
+    category: p.category,
+    price: decimalToNumber(p.price),
+    taxRate: decimalToNumber(p.taxRate),
+    taxInclusive: p.taxInclusive,
+    isActive: p.isActive,
+    description: p.description,
+    updatedAt: p.updatedAt.toISOString(),
+  };
+}
+
+export async function syncProductsAction(sinceIso?: string | null): Promise<{
+  products: PosProduct[];
+  serverTime: string;
+}> {
+  await requireSession();
+  const since = sinceIso ? new Date(sinceIso) : null;
+  const products = await prisma.product.findMany({
+    where: since && !Number.isNaN(since.getTime()) ? { updatedAt: { gt: since } } : undefined,
+    orderBy: { updatedAt: "asc" },
+  });
+  return {
+    products: products.map(mapProduct),
+    serverTime: new Date().toISOString(),
+  };
+}
+
+export async function listProductsAction(opts?: { includeInactive?: boolean }) {
+  await requireSession();
+  const products = await prisma.product.findMany({
+    where: opts?.includeInactive ? undefined : { isActive: true },
+    orderBy: [{ category: "asc" }, { name: "asc" }],
+  });
+  return products.map(mapProduct);
+}
+
+export async function upsertProductAction(input: unknown) {
+  const user = await requireRole(["ADMIN"]);
+  const rl = rateLimit(`product:${user.id}`, 60, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const parsed = productInputSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid product" };
+  }
+
+  const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
+  const taxRate = parsed.data.taxRate ?? decimalToNumber(settings?.defaultTaxRate ?? 5);
+
+  const data = {
+    sku: sanitizeSku(parsed.data.sku),
+    name: sanitizeText(parsed.data.name, 160),
+    nameAlt: parsed.data.nameAlt ? sanitizeText(parsed.data.nameAlt, 160) : null,
+    category: sanitizeText(parsed.data.category, 80),
+    price: parsed.data.price,
+    taxRate,
+    taxInclusive: parsed.data.taxInclusive,
+    isActive: parsed.data.isActive,
+    description: parsed.data.description ? sanitizeMultiline(parsed.data.description, 500) : null,
+  };
+
+  const existing = await prisma.product.findUnique({ where: { sku: data.sku } });
+  const product = await prisma.product.upsert({
+    where: { sku: data.sku },
+    create: data,
+    update: data,
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: user.id,
+      action: existing ? "PRODUCT_UPDATE" : "PRODUCT_CREATE",
+      entityType: "Product",
+      entityId: product.id,
+      beforeJson: existing ?? undefined,
+      afterJson: product,
+    },
+  });
+
+  return { ok: true as const, product: mapProduct(product), created: !existing };
+}
+
+export async function bulkUpsertProductsAction(rows: unknown[]) {
+  const user = await requireRole(["ADMIN"]);
+  const rl = rateLimit(`bulk:${user.id}`, 10, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+
+  const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
+  const defaultTax = decimalToNumber(settings?.defaultTaxRate ?? 5);
+
+  const preview = {
+    create: [] as PosProduct[],
+    update: [] as PosProduct[],
+    errors: [] as { row: number; error: string }[],
+  };
+
+  const valid: Array<ReturnType<typeof productInputSchema.parse> & { sku: string }> = [];
+
+  rows.forEach((row, index) => {
+    const raw = (row && typeof row === "object" ? row : {}) as Record<string, unknown>;
+    // Missing taxRate → shop default; missing taxInclusive → true (UAE shelf-price default)
+    const coerced = {
+      ...raw,
+      sku: raw.sku != null ? String(raw.sku).trim() : raw.sku,
+      taxRate:
+        raw.taxRate === undefined || raw.taxRate === null || raw.taxRate === ""
+          ? defaultTax
+          : raw.taxRate,
+      taxInclusive:
+        raw.taxInclusive === undefined || raw.taxInclusive === null || raw.taxInclusive === ""
+          ? true
+          : raw.taxInclusive === true ||
+            raw.taxInclusive === "true" ||
+            raw.taxInclusive === 1 ||
+            raw.taxInclusive === "1",
+      isActive:
+        raw.isActive === undefined || raw.isActive === null || raw.isActive === ""
+          ? true
+          : raw.isActive === true ||
+            raw.isActive === "true" ||
+            raw.isActive === 1 ||
+            raw.isActive === "1",
+    };
+    const parsed = productInputSchema.safeParse(coerced);
+    if (!parsed.success) {
+      preview.errors.push({ row: index + 1, error: parsed.error.issues[0]?.message || "Invalid row" });
+      return;
+    }
+    valid.push({
+      ...parsed.data,
+      sku: sanitizeSku(parsed.data.sku),
+      taxRate: parsed.data.taxRate ?? defaultTax,
+      taxInclusive: parsed.data.taxInclusive ?? true,
+    });
+  });
+
+  if (valid.length === 0) {
+    return { ok: false as const, error: "No valid rows", preview };
+  }
+
+  const skus = valid.map((v) => v.sku);
+  const existing = await prisma.product.findMany({ where: { sku: { in: skus } } });
+  const existingMap = new Map(existing.map((e) => [e.sku, e]));
+
+  const result = await prisma.$transaction(async (tx) => {
+    const saved: PosProduct[] = [];
+    let created = 0;
+    let updated = 0;
+    for (const v of valid) {
+      const data = {
+        sku: v.sku,
+        name: sanitizeText(v.name, 160),
+        nameAlt: v.nameAlt ? sanitizeText(v.nameAlt, 160) : null,
+        category: sanitizeText(v.category, 80),
+        price: v.price,
+        taxRate: v.taxRate,
+        taxInclusive: v.taxInclusive,
+        isActive: v.isActive,
+        description: v.description ? sanitizeMultiline(v.description, 500) : null,
+      };
+      const was = existingMap.get(v.sku);
+      const product = await tx.product.upsert({
+        where: { sku: v.sku },
+        create: data,
+        update: {
+          name: data.name,
+          nameAlt: data.nameAlt,
+          category: data.category,
+          price: data.price,
+          taxRate: data.taxRate,
+          taxInclusive: data.taxInclusive,
+          isActive: data.isActive,
+          description: data.description,
+        },
+      });
+      const mapped = mapProduct(product);
+      saved.push(mapped);
+      if (was) {
+        updated += 1;
+        preview.update.push(mapped);
+      } else {
+        created += 1;
+        preview.create.push(mapped);
+      }
+    }
+    return { saved, created, updated };
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: user.id,
+      action: "PRODUCT_BULK_UPSERT",
+      entityType: "Product",
+      afterJson: { created: result.created, updated: result.updated },
+    },
+  });
+
+  return {
+    ok: true as const,
+    created: result.created,
+    updated: result.updated,
+    products: result.saved,
+    preview,
+  };
+}
+
+export async function previewBulkProductsAction(rows: unknown[]) {
+  await requireRole(["ADMIN"]);
+  const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
+  const defaultTax = decimalToNumber(settings?.defaultTaxRate ?? 5);
+
+  const create: unknown[] = [];
+  const update: unknown[] = [];
+  const errors: { row: number; error: string; data?: unknown }[] = [];
+
+  const skus: string[] = [];
+  const parsedRows: { index: number; data: ReturnType<typeof productInputSchema.parse> }[] = [];
+
+  rows.forEach((row, index) => {
+    const raw = (row && typeof row === "object" ? row : {}) as Record<string, unknown>;
+    const coerced = {
+      ...raw,
+      sku: raw.sku != null ? String(raw.sku).trim() : raw.sku,
+      taxRate:
+        raw.taxRate === undefined || raw.taxRate === null || raw.taxRate === ""
+          ? defaultTax
+          : raw.taxRate,
+      taxInclusive:
+        raw.taxInclusive === undefined || raw.taxInclusive === null || raw.taxInclusive === ""
+          ? true
+          : raw.taxInclusive === true ||
+            raw.taxInclusive === "true" ||
+            raw.taxInclusive === 1 ||
+            raw.taxInclusive === "1",
+      isActive:
+        raw.isActive === undefined || raw.isActive === null || raw.isActive === ""
+          ? true
+          : raw.isActive === true ||
+            raw.isActive === "true" ||
+            raw.isActive === 1 ||
+            raw.isActive === "1",
+    };
+    const parsed = productInputSchema.safeParse(coerced);
+    if (!parsed.success) {
+      errors.push({ row: index + 1, error: parsed.error.issues[0]?.message || "Invalid", data: row });
+      return;
+    }
+    const sku = sanitizeSku(parsed.data.sku);
+    skus.push(sku);
+    parsedRows.push({ index, data: { ...parsed.data, sku } });
+  });
+
+  const existing = await prisma.product.findMany({ where: { sku: { in: skus } } });
+  const existingSet = new Set(existing.map((e) => e.sku));
+
+  for (const r of parsedRows) {
+    if (existingSet.has(sanitizeSku(r.data.sku))) update.push(r.data);
+    else create.push(r.data);
+  }
+
+  return { create, update, errors };
+}

@@ -1,29 +1,369 @@
-import type { Customer } from "@/lib/types";
-import type { CustomerErrors } from "@/store/useInvoiceStore";
+import { z } from "zod";
+import { sanitizePhone, sanitizeText } from "./sanitize";
 
-export function normalizeIndianPhone(value: string): string {
-  const digits = (value || "").replace(/\D/g, "");
-  // Accept +91XXXXXXXXXX, 0XXXXXXXXXX, XXXXXXXXXX → normalize to 10 digits
-  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
-  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
+export const CUSTOMER_HELPER =
+  "Enter either Customer Name or Phone Number to proceed.";
+
+export const CART_HELPER = "Add at least one product to the bill.";
+
+export const PHONE_HELPER =
+  "Enter a valid mobile (UAE, India, or +country code for other countries).";
+
+/** Digits only, strip leading 00 international prefix. */
+export function phoneDigitsOnly(value: string): string {
+  let digits = (value || "").replace(/\D/g, "");
+  while (digits.startsWith("00")) digits = digits.slice(2);
   return digits;
 }
 
-export function isValidIndianMobile(value: string): boolean {
-  const digits = normalizeIndianPhone(value);
-  return /^\d{10}$/.test(digits) && /^[6-9]/.test(digits);
+/** National mobile digits after stripping UAE country / trunk prefixes. */
+export function uaeNationalDigits(value: string): string {
+  let digits = phoneDigitsOnly(value);
+  if (digits.startsWith("971")) digits = digits.slice(3);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.startsWith("971")) digits = digits.slice(3);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  return digits;
 }
 
-export function validateCustomerForPrint(customer: Customer): { valid: boolean; errors: CustomerErrors } {
-  const errors: CustomerErrors = {};
-
-  const name = (customer.name || "").trim();
-  if (name.length < 2) errors.name = "Name must be at least 2 characters";
-
-  const phone = (customer.phone || "").trim();
-  if (!phone) errors.phone = "Phone is required";
-  else if (!isValidIndianMobile(phone)) errors.phone = "Enter a valid Indian mobile (10 digits, starts 6–9)";
-
-  return { valid: Object.keys(errors).length === 0, errors };
+/** Normalize UAE mobiles: +9715xxxxxxxx, 05xxxxxxxx, 5xxxxxxxx → +9715xxxxxxxx */
+export function normalizeUaePhone(value: string): string {
+  const digits = uaeNationalDigits(value);
+  return digits ? `+971${digits}` : "";
 }
 
+/**
+ * Common country calling codes for UAE locals + large expat communities.
+ * Sorted longest-first so e.g. 880 / 977 / 234 beat shorter prefixes.
+ */
+const EXPAT_COUNTRY_CODES = [
+  "880", // Bangladesh
+  "977", // Nepal
+  "249", // Sudan
+  "251", // Ethiopia
+  "254", // Kenya
+  "234", // Nigeria
+  "233", // Ghana
+  "256", // Uganda
+  "255", // Tanzania
+  "971", // UAE
+  "966", // Saudi Arabia
+  "968", // Oman
+  "974", // Qatar
+  "973", // Bahrain
+  "965", // Kuwait
+  "962", // Jordan
+  "961", // Lebanon
+  "963", // Syria
+  "967", // Yemen
+  "970", // Palestine
+  "91", // India
+  "92", // Pakistan
+  "94", // Sri Lanka
+  "95", // Myanmar
+  "63", // Philippines
+  "62", // Indonesia
+  "60", // Malaysia
+  "86", // China
+  "81", // Japan
+  "82", // South Korea
+  "44", // UK
+  "33", // France
+  "49", // Germany
+  "39", // Italy
+  "34", // Spain
+  "90", // Turkey
+  "61", // Australia
+  "27", // South Africa
+  "20", // Egypt
+  "7", // Russia / Kazakhstan
+  "1", // USA / Canada
+] as const;
+
+type PhoneRule = {
+  code: string;
+  /** Min/max length of national number (after country code). */
+  min: number;
+  max: number;
+  /** Optional national first-digit check (after country code). */
+  nationalStart?: RegExp;
+};
+
+const RULES: PhoneRule[] = [
+  { code: "971", min: 9, max: 9, nationalStart: /^5/ }, // UAE mobile
+  { code: "91", min: 10, max: 10, nationalStart: /^[6-9]/ }, // India mobile
+  { code: "92", min: 10, max: 10, nationalStart: /^3/ }, // Pakistan mobile
+  { code: "880", min: 10, max: 10, nationalStart: /^1/ }, // Bangladesh mobile
+  { code: "94", min: 9, max: 9, nationalStart: /^7/ }, // Sri Lanka mobile
+  { code: "977", min: 10, max: 10, nationalStart: /^9/ }, // Nepal mobile
+  { code: "63", min: 10, max: 10, nationalStart: /^9/ }, // Philippines mobile
+  { code: "62", min: 9, max: 12, nationalStart: /^8/ }, // Indonesia mobile
+  { code: "966", min: 9, max: 9, nationalStart: /^5/ }, // KSA mobile
+  { code: "968", min: 8, max: 8 }, // Oman
+  { code: "974", min: 8, max: 8 }, // Qatar
+  { code: "973", min: 8, max: 8 }, // Bahrain
+  { code: "965", min: 8, max: 8 }, // Kuwait
+  { code: "20", min: 10, max: 10, nationalStart: /^1/ }, // Egypt mobile
+  { code: "962", min: 9, max: 9, nationalStart: /^7/ }, // Jordan mobile
+  { code: "961", min: 7, max: 8 }, // Lebanon
+  { code: "44", min: 10, max: 10 }, // UK
+  { code: "1", min: 10, max: 10 }, // NANP
+  { code: "86", min: 11, max: 11, nationalStart: /^1/ }, // China mobile
+  { code: "7", min: 10, max: 10 }, // Russia
+];
+
+function matchCountryCode(digits: string): { code: string; national: string } | null {
+  for (const code of EXPAT_COUNTRY_CODES) {
+    if (digits.startsWith(code)) {
+      return { code, national: digits.slice(code.length) };
+    }
+  }
+  return null;
+}
+
+function ruleFor(code: string): PhoneRule | undefined {
+  return RULES.find((r) => r.code === code);
+}
+
+/**
+ * Normalize customer phone to E.164-ish (+country...).
+ * Local heuristics (no +):
+ * - 05xxxxxxxx / 5xxxxxxxx → UAE (+971)
+ * - 10-digit Indian mobile (6–9…) → +91
+ * - Otherwise require + / 00 country code for known UAE-community countries
+ */
+export function normalizeCustomerPhone(value: string): string {
+  const raw = (value || "").trim();
+  if (!raw) return "";
+
+  const digits = phoneDigitsOnly(raw);
+  if (!digits) return "";
+
+  // Explicit international already in digits (00 stripped)
+  const hasPlusOr00 = raw.includes("+") || /^\s*00/.test(raw);
+
+  // Local UAE: 05xxxxxxxx or 5xxxxxxxx (9 digits starting with 5)
+  if (!hasPlusOr00) {
+    // Strip trunk 0 for local UAE / India patterns
+    const local = digits.startsWith("0") ? digits.slice(1) : digits;
+
+    // UAE local mobile: 5XXXXXXXX (9 digits)
+    if (/^5\d{8}$/.test(local)) {
+      return `+971${local}`;
+    }
+
+    // India local mobile: 10 digits starting 6–9
+    if (/^[6-9]\d{9}$/.test(local)) {
+      return `+91${local}`;
+    }
+
+    // If user typed full country code without + (e.g. 971501234567, 9198…)
+    const matched = matchCountryCode(digits);
+    if (matched) {
+      return `+${matched.code}${matched.national}`;
+    }
+
+    // Still try after stripping a single trunk 0 from country-coded input (0971…)
+    if (digits.startsWith("0")) {
+      const without0 = digits.slice(1);
+      const m2 = matchCountryCode(without0);
+      if (m2) return `+${m2.code}${m2.national}`;
+    }
+
+    return "";
+  }
+
+  // International form
+  const matched = matchCountryCode(digits);
+  if (!matched) return "";
+  // Drop trunk 0 after country code if present (e.g. +971 05…)
+  let national = matched.national;
+  if (national.startsWith("0")) national = national.slice(1);
+  return `+${matched.code}${national}`;
+}
+
+export function isValidCustomerPhone(value: string): boolean {
+  const normalized = normalizeCustomerPhone(value);
+  if (!normalized.startsWith("+")) return false;
+  const digits = normalized.slice(1);
+  const matched = matchCountryCode(digits);
+  if (!matched) return false;
+
+  const rule = ruleFor(matched.code);
+  if (rule) {
+    if (matched.national.length < rule.min || matched.national.length > rule.max) return false;
+    if (rule.nationalStart && !rule.nationalStart.test(matched.national)) return false;
+    return true;
+  }
+
+  // Known community country without a tight rule: accept 7–12 national digits
+  return matched.national.length >= 7 && matched.national.length <= 12;
+}
+
+/** UAE-only check (uses multi-country normalizer). */
+export function isValidUaeMobile(value: string): boolean {
+  return /^\+9715\d{8}$/.test(normalizeCustomerPhone(value));
+}
+
+/**
+ * Phone still being typed. With a valid name we omit incomplete phone rather than blocking Create.
+ */
+export function isIncompletePhoneDraft(value: string): boolean {
+  const digits = phoneDigitsOnly(value);
+  if (!digits) return false;
+  if (isValidCustomerPhone(value)) return false;
+  // Short drafts (typing) — fewer than a full local mobile
+  return digits.length > 0 && digits.length < 10;
+}
+
+/** Alias kept for older imports. */
+export function isIncompleteUaeMobileDraft(value: string): boolean {
+  return isIncompletePhoneDraft(value);
+}
+
+export type CustomerCheckoutResult = {
+  valid: boolean;
+  name?: string;
+  phone?: string;
+  message?: string;
+  /** Soft hint when checkout is allowed but phone was omitted as incomplete. */
+  hint?: string;
+};
+
+export function validateCustomerCheckout(customer: {
+  name?: string;
+  phone?: string;
+}): CustomerCheckoutResult {
+  const name = sanitizeText(customer.name ?? "", 120);
+  const phoneRaw = sanitizePhone(customer.phone ?? "");
+
+  if (!name && !phoneRaw) {
+    return { valid: false, message: CUSTOMER_HELPER };
+  }
+
+  if (phoneRaw) {
+    if (isValidCustomerPhone(phoneRaw)) {
+      return {
+        valid: true,
+        // Phone-only checkout → default display name for receipts/orders
+        name: name || "Customer",
+        phone: normalizeCustomerPhone(phoneRaw),
+      };
+    }
+
+    // Name present + incomplete phone while typing → allow, omit phone
+    if (name && isIncompletePhoneDraft(phoneRaw)) {
+      return {
+        valid: true,
+        name,
+        phone: undefined,
+        hint: "Phone looks incomplete — it will be omitted until it is a valid mobile number.",
+      };
+    }
+
+    return {
+      valid: false,
+      name: name || undefined,
+      phone: phoneRaw,
+      message: PHONE_HELPER,
+    };
+  }
+
+  return {
+    valid: true,
+    name: name || undefined,
+    phone: undefined,
+  };
+}
+
+/** Why Create Bill is disabled (empty cart, customer fields, or phone format). */
+export function getCheckoutBlockReason(input: {
+  lineCount: number;
+  name?: string;
+  phone?: string;
+}): string | null {
+  if (input.lineCount <= 0) return CART_HELPER;
+  const customer = validateCustomerCheckout({
+    name: input.name,
+    phone: input.phone,
+  });
+  if (!customer.valid) return customer.message || CUSTOMER_HELPER;
+  return null;
+}
+
+export const loginSchema = z.object({
+  email: z.string().email().max(120),
+  password: z.string().min(4).max(128),
+});
+
+export const pinSwitchSchema = z.object({
+  pin: z.string().regex(/^\d{4,6}$/, "PIN must be 4–6 digits"),
+});
+
+export const productInputSchema = z.object({
+  sku: z.string().min(1).max(64),
+  name: z.string().min(1).max(160),
+  nameAlt: z.string().max(160).optional().nullable(),
+  category: z.string().min(1).max(80),
+  price: z.coerce.number().positive().max(999999.99),
+  taxRate: z.coerce.number().min(0).max(100).default(5),
+  taxInclusive: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+  description: z.string().max(500).optional().nullable(),
+});
+
+export const cartLineSchema = z.object({
+  productId: z.string().min(1),
+  sku: z.string().min(1),
+  name: z.string().min(1),
+  nameAlt: z.string().optional().nullable(),
+  unitPrice: z.number().nonnegative(),
+  taxRate: z.number().min(0).max(100),
+  taxInclusive: z.boolean(),
+  qty: z.number().int().positive().max(999),
+});
+
+export const createOrderSchema = z.object({
+  customerName: z.string().max(120).optional().nullable(),
+  customerPhone: z.string().max(22).optional().nullable(),
+  kitchenNotes: z.string().max(500).optional().nullable(),
+  paymentMethod: z.enum(["CARD", "CASH"]).default("CARD"),
+  items: z.array(cartLineSchema).min(1),
+});
+
+export const editOrderSchema = z.object({
+  orderId: z.string().min(1),
+  customerName: z.string().max(120).optional().nullable(),
+  customerPhone: z.string().max(22).optional().nullable(),
+  kitchenNotes: z.string().max(500).optional().nullable(),
+  paymentMethod: z.enum(["CARD", "CASH"]),
+  items: z.array(cartLineSchema).min(1),
+});
+
+export const returnItemSchema = z.object({
+  orderItemId: z.string().min(1),
+  qty: z.number().int().positive(),
+});
+
+export const processReturnSchema = z.object({
+  orderId: z.string().min(1),
+  returnReason: z.string().min(3).max(500),
+  items: z.array(returnItemSchema).min(1),
+});
+
+export const voidOrderSchema = z.object({
+  orderId: z.string().min(1),
+  reason: z.string().min(3).max(500),
+});
+
+export const settingsSchema = z.object({
+  shopName: z.string().min(1).max(120),
+  shopNameAr: z.string().max(120).optional().default(""),
+  address: z.string().min(1).max(300),
+  phone: z.string().min(3).max(30),
+  trn: z.string().min(5).max(30),
+  defaultTaxRate: z.coerce.number().min(0).max(100),
+  currency: z.literal("AED").default("AED"),
+  paperWidth: z.enum(["MM_58", "MM_80"]),
+  printMode: z.enum(["BLUETOOTH", "SYSTEM"]),
+});

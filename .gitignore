@@ -1,8 +1,6 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
 # dependencies
-/node_modules
-/.pnp
+node_modules/
+.pnp
 .pnp.*
 .yarn/*
 !.yarn/patches
@@ -10,32 +8,101 @@
 !.yarn/releases
 !.yarn/versions
 
-# testing
-/coverage
+# testing / coverage
+coverage/
+*.lcov
+.nyc_output/
 
 # next.js
-/.next/
-/out/
+.next/
+out/
 
-# production
-/build
+# production / build
+build/
+dist/
+.turbo/
+.cache/
 
-# misc
+# misc / OS
 .DS_Store
+Thumbs.db
+Desktop.ini
 *.pem
+*.p12
+*.pfx
 
-# debug
+# debug logs
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+lerna-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env*
+# env & secrets (safer side — never commit real credentials)
+.env
+.env.*
+!.env.example
+*.env
+*.env.local
+*.env.development
+*.env.production
+*.env.test
+.env.backup
+.env.bak
+*.local
 
-# vercel
+# keys / credentials / certs
+secrets/
+credentials/
+*.key
+*.crt
+*.cer
+id_rsa
+id_rsa.pub
+*.keystore
+service-account*.json
+*-credentials.json
+firebase-adminsdk*.json
+.supabase/
+
+# vercel / cloud
 .vercel
+.netlify
 
-# typescript
+# editors / IDEs
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+*.swp
+*.swo
+*~
+
+# typescript / tooling
 *.tsbuildinfo
 next-env.d.ts
+.eslintcache
+.stylelintcache
+.prettiercache
+
+# optional local tooling
+.history/
+.turbo/
+.parcel-cache/
+.temp/
+.tmp/
+tmp/
+temp/
+
+# OS / explorer junk
+ehthumbs.db
+Icon?
+$RECYCLE.BIN/
+
+# dumps / backups
+*.sql.bak
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+*.log

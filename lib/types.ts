@@ -1,49 +1,102 @@
-export interface Product {
+export type Role = "ADMIN" | "CASHIER";
+export type PaymentMethod = "CARD" | "CASH";
+export type OrderStatus =
+  | "COMPLETED"
+  | "EDITED"
+  | "RETURNED"
+  | "PARTIALLY_RETURNED"
+  | "VOID";
+export type PaperWidth = "MM_58" | "MM_80";
+export type PrintMode = "BLUETOOTH" | "SYSTEM";
+
+export interface PosProduct {
   id: string;
+  sku: string;
   name: string;
+  nameAlt?: string | null;
   category: string;
   price: number;
-  unit: "Nos" | "pcs" | "hrs" | "month" | "year" | "project";
-  gstRate: 0 | 5 | 12 | 18 | 28;
-  image?: string;
+  taxRate: number;
+  taxInclusive: boolean;
+  isActive: boolean;
+  description?: string | null;
+  updatedAt: string;
 }
 
-export interface InvoiceItem {
-  id: string;
+export interface CartLine {
+  key: string;
   productId: string;
+  sku: string;
   name: string;
+  nameAlt?: string | null;
+  unitPrice: number;
+  taxRate: number;
+  taxInclusive: boolean;
   qty: number;
-  unit: string;
-  rate: number;
-  gstRate: number;
-  amount: number; // qty * rate
-  gstAmount: number; // amount * (gstRate/100)
 }
 
-export interface Customer {
+export interface ShopSettingsDTO {
+  id: string;
+  shopName: string;
+  shopNameAr: string;
+  address: string;
+  phone: string;
+  trn: string;
+  defaultTaxRate: number;
+  currency: string;
+  paperWidth: PaperWidth;
+  printMode: PrintMode;
+}
+
+export interface SessionUser {
+  id: string;
   name: string;
   email: string;
-  phone: string;
-  gstin?: string;
-  address?: string;
-  placeOfSupply?: string;
+  role: Role;
 }
 
-export interface InvoiceState {
-  customer: Customer;
-  items: InvoiceItem[];
-  invoiceNumber: string;
-  date: Date;
+export interface OrderItemDTO {
+  id: string;
+  productId?: string | null;
+  sku: string;
+  name: string;
+  nameAlt?: string | null;
+  unitPrice: string;
+  taxRate: string;
+  taxInclusive: boolean;
+  qty: number;
+  /** Qty already returned across all return records (0 if none). */
+  returnedQty?: number;
+  /** qty - returnedQty */
+  remainingQty?: number;
+  lineBaseExclTax: string;
+  lineTax: string;
+  lineTotal: string;
 }
 
-export interface Bill {
-  invoiceNumber: string;
-  date: Date;
-  customer: Customer;
-  items: InvoiceItem[];
-  subtotal: number;
-  tax: number;
-  total: number;
-  /** Set when order was successfully sent to Yaadro (ISO date string). */
-  yaadroSentAt?: string;
+export interface OrderDTO {
+  id: string;
+  orderNumber: string;
+  tokenNumber: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  kitchenNotes?: string | null;
+  subtotalExclTax: string;
+  totalTax: string;
+  grandTotal: string;
+  createdAt: string;
+  updatedAt: string;
+  createdByName?: string;
+  items: OrderItemDTO[];
+}
+
+export interface KotLineDiff {
+  sku: string;
+  name: string;
+  nameAlt?: string | null;
+  qty: number;
+  previousQty?: number;
+  change: "ADDED" | "INCREASED" | "DECREASED" | "REMOVED" | "UNCHANGED";
 }
