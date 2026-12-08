@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
   getProductAnalyticsAction,
   getSalesSummaryAction,
+  recalculateSalesSummaryAction,
   type ReportPreset,
 } from "@/app/actions/reports";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
@@ -357,6 +358,29 @@ export function ReportsClient() {
             </Button>
             <Button type="button" className="h-11" variant="outline" onClick={() => setTab("products")}>
               View Product Sales & Detailed Analytics
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11"
+              disabled={pendingSummary}
+              onClick={() =>
+                startSummary(async () => {
+                  try {
+                    const res = await recalculateSalesSummaryAction({
+                      preset,
+                      from: from || undefined,
+                      to: to || undefined,
+                    });
+                    toast.success(`Recalculated ${res.days} day(s)`);
+                    loadSummary(preset, { from, to });
+                  } catch {
+                    toast.error("Recalculate failed");
+                  }
+                })
+              }
+            >
+              Recalculate / Verify Totals
             </Button>
           </div>
         </>

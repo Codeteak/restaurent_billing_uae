@@ -1,0 +1,102 @@
+/**
+ * Backfill DailySalesSummary from Order + Return history.
+ * Usage: node scripts/backfill-daily-summary.mjs
+ * Uses DATABASE_URL / DIRECT_URL from .env via Prisma.
+ */
+import { PrismaClient } from "@prisma/client";
+
+const prisma = new PrismaClient();
+
+function num(v) {
+  if (v == null) return 0;
+  if (typeof v === "bigint") return Number(v);
+  return Number(v);
+}
+
+async function main() {
+  const [orderDays, returnDays] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils
+      FROM "Order" o
+      GROUP BY 1
+    `,
+    prisma.$queryRaw`
+      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+             COUNT(*)::int AS returns_count,
+             COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
+             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils
+      FROM "Return" r
+      JOIN "Order" o ON o.id = r."orderId"
+      WHERE o.status <> 'VOID'
+      GROUP BY 1
+    `,
+  ]);
+
+  const byKey = new Map();
+  for (const row of orderDays) {
+    byKey.set(row.date_key, {
+      totalOrders: num(row.total_orders),
+      cardOrders: num(row.card_orders),
+      cashOrders: num(row.cash_orders),
+      grossSalesFils: num(row.gross_fils),
+      totalVatFils: num(row.vat_fils),
+      cardSalesFils: num(row.card_fils),
+      cashSalesFils: num(row.cash_fils),
+      returnsCount: 0,
+      returnsTotalFils: 0,
+      returnsVatFils: 0,
+    });
+  }
+  for (const row of returnDays) {
+    const cur = byKey.get(row.date_key) ?? {
+      totalOrders: 0,
+      cardOrders: 0,
+      cashOrders: 0,
+      grossSalesFils: 0,
+      totalVatFils: 0,
+      cardSalesFils: 0,
+      cashSalesFils: 0,
+      returnsCount: 0,
+      returnsTotalFils: 0,
+      returnsVatFils: 0,
+    };
+    cur.returnsCount = num(row.returns_count);
+    cur.returnsTotalFils = num(row.returns_fils);
+    cur.returnsVatFils = num(row.returns_vat_fils);
+    byKey.set(row.date_key, cur);
+  }
+
+  let n = 0;
+  for (const [dateKey, v] of byKey) {
+    await prisma.dailySalesSummary.upsert({
+      where: { dateKey },
+      create: {
+        dateKey,
+        ...v,
+        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
+        totalVatFils: v.totalVatFils - v.returnsVatFils,
+      },
+      update: {
+        ...v,
+        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
+        totalVatFils: v.totalVatFils - v.returnsVatFils,
+      },
+    });
+    n += 1;
+  }
+  console.log(`Backfilled ${n} DailySalesSummary day(s)`);
+}
+
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
+  .finally(() => prisma.$disconnect());

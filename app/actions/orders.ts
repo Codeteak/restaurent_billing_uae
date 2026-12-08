@@ -26,6 +26,14 @@ import {
   startOfDubaiDay,
 } from "@/lib/timezone";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { getDefaultTaxRateCached } from "@/app/actions/settings";
+import {
+  applyDailySummaryDelta,
+  orderCreateDelta,
+  orderEditDelta,
+  orderVoidDelta,
+  returnDelta,
+} from "@/lib/sales/daily-summary";
 import type { KotLineDiff, OrderDTO, OrderListDTO, PaymentMethod } from "@/lib/types";
 import { Prisma } from "@prisma/client";
 
@@ -188,12 +196,7 @@ function buildOrderTotals(
   };
 }
 
-async function loadChargeTaxRate(): Promise<number> {
-  const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
-  return settings ? decimalToNumber(settings.defaultTaxRate) : 5;
-}
-
-/** Enforce catalog price/tax for active products — prevents client price tampering. */
+/** Enforce catalog price/tax — one lean IN query (no per-line fetches). */
 async function authorizeCartItems(
   items: Array<{
     productId: string;
@@ -206,12 +209,24 @@ async function authorizeCartItems(
     qty: number;
   }>
 ): Promise<{ ok: true; items: typeof items } | { ok: false; error: string }> {
-  const ids = items.map((i) => i.productId).filter(Boolean);
-  const skus = items.map((i) => i.sku).filter(Boolean);
+  const ids = [...new Set(items.map((i) => i.productId).filter(Boolean))];
+  const skus = [...new Set(items.map((i) => i.sku).filter(Boolean))];
   const products = await prisma.product.findMany({
     where: {
-      OR: [{ id: { in: ids } }, { sku: { in: skus } }],
       isActive: true,
+      OR: [
+        ...(ids.length ? [{ id: { in: ids } }] : []),
+        ...(skus.length ? [{ sku: { in: skus } }] : []),
+      ],
+    },
+    select: {
+      id: true,
+      sku: true,
+      name: true,
+      nameAlt: true,
+      price: true,
+      taxRate: true,
+      taxInclusive: true,
     },
   });
   const byId = new Map(products.map((p) => [p.id, p]));
@@ -326,10 +341,13 @@ export async function createOrderAction(input: unknown) {
     return { ok: false as const, error: customer.message || "Customer required" };
   }
 
-  const authorized = await authorizeCartItems(parsed.data.items);
+  // Parallel: catalog authorize + cached tax rate (0 ShopSettings DB hit when warm)
+  const [authorized, chargeTaxRate] = await Promise.all([
+    authorizeCartItems(parsed.data.items),
+    getDefaultTaxRateCached(),
+  ]);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const chargeTaxRate = await loadChargeTaxRate();
   const built = buildOrderTotals(authorized.items, {
     packagingChargeAed: parsed.data.packagingChargeAed,
     extraChargeAed: parsed.data.extraChargeAed,
@@ -337,8 +355,14 @@ export async function createOrderAction(input: unknown) {
     chargeTaxRate,
   });
   const dateKey = dubaiDateKey();
+  const summaryDelta = orderCreateDelta({
+    paymentMethod: parsed.data.paymentMethod,
+    grandTotal: Number(built.grandTotal),
+    totalTax: Number(built.totalTax),
+  });
 
   const order = await prisma.$transaction(async (tx) => {
+    // Atomic daily token / order seq (row-level UPSERT — no COUNT(*) / table lock)
     const counter = await tx.orderCounter.upsert({
       where: { dateKey },
       create: { dateKey, lastOrderSeq: 1, lastToken: 1 },
@@ -383,6 +407,8 @@ export async function createOrderAction(input: unknown) {
       },
     });
 
+    await applyDailySummaryDelta(tx, dateKey, summaryDelta);
+
     return created;
   });
 
@@ -424,10 +450,12 @@ export async function editOrderAction(input: unknown) {
     return { ok: false as const, error: "Cannot edit voided or returned orders" };
   }
 
-  const authorized = await authorizeCartItems(parsed.data.items);
+  const [authorized, chargeTaxRate] = await Promise.all([
+    authorizeCartItems(parsed.data.items),
+    getDefaultTaxRateCached(),
+  ]);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const chargeTaxRate = await loadChargeTaxRate();
   const built = buildOrderTotals(authorized.items, {
     packagingChargeAed: parsed.data.packagingChargeAed,
     extraChargeAed: parsed.data.extraChargeAed,
@@ -443,6 +471,15 @@ export async function editOrderAction(input: unknown) {
     })),
     authorized.items
   );
+  const dateKey = dubaiDateKey(existing.createdAt);
+  const summaryDelta = orderEditDelta({
+    paymentMethod: parsed.data.paymentMethod,
+    prevPaymentMethod: existing.paymentMethod,
+    prevGrandTotal: decimalToNumber(existing.grandTotal),
+    prevTotalTax: decimalToNumber(existing.totalTax),
+    nextGrandTotal: Number(built.grandTotal),
+    nextTotalTax: Number(built.totalTax),
+  });
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
@@ -494,6 +531,8 @@ export async function editOrderAction(input: unknown) {
       },
     });
 
+    await applyDailySummaryDelta(tx, dateKey, summaryDelta);
+
     return order;
   });
 
@@ -517,22 +556,41 @@ export async function voidOrderAction(input: unknown) {
   if (!existing) return { ok: false as const, error: "Order not found" };
   if (existing.status === "VOID") return { ok: false as const, error: "Already voided" };
 
-  const order = await prisma.order.update({
-    where: { id: existing.id },
-    data: { status: "VOID", updatedById: user.id },
-    include: { items: true, createdBy: { select: { name: true } } },
-  });
+  const dateKey = dubaiDateKey(existing.createdAt);
+  const shouldReverseSales =
+    existing.status === "COMPLETED" || existing.status === "EDITED";
+  const summaryDelta = shouldReverseSales
+    ? orderVoidDelta({
+        paymentMethod: existing.paymentMethod,
+        grandTotal: decimalToNumber(existing.grandTotal),
+        totalTax: decimalToNumber(existing.totalTax),
+      })
+    : {};
 
-  await prisma.auditLog.create({
-    data: {
-      actorId: user.id,
-      action: "ORDER_VOID",
-      entityType: "Order",
-      entityId: order.id,
-      reason: sanitizeText(parsed.data.reason, 500),
-      beforeJson: { status: existing.status },
-      afterJson: { status: "VOID" },
-    },
+  const order = await prisma.$transaction(async (tx) => {
+    const updated = await tx.order.update({
+      where: { id: existing.id },
+      data: { status: "VOID", updatedById: user.id },
+      include: { items: true, createdBy: { select: { name: true } } },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "ORDER_VOID",
+        entityType: "Order",
+        entityId: updated.id,
+        reason: sanitizeText(parsed.data.reason, 500),
+        beforeJson: { status: existing.status },
+        afterJson: { status: "VOID" },
+      },
+    });
+
+    if (shouldReverseSales) {
+      await applyDailySummaryDelta(tx, dateKey, summaryDelta);
+    }
+
+    return updated;
   });
 
   return { ok: true as const, order: mapOrder(order), print: { customer: false, kot: false } };
@@ -707,6 +765,12 @@ export async function processReturnAction(input: unknown) {
         },
       });
 
+      await applyDailySummaryDelta(
+        tx,
+        dubaiDateKey(new Date()),
+        returnDelta({ grandTotal, totalTax })
+      );
+
       return {
         ret,
         updated,
@@ -745,51 +809,54 @@ export async function processReturnAction(input: unknown) {
 
 export async function getOrderAction(id: string) {
   await requireSession();
-  const order = await prisma.order.findUnique({
-    where: { id },
-    select: {
-      id: true,
-      orderNumber: true,
-      tokenNumber: true,
-      status: true,
-      paymentMethod: true,
-      customerName: true,
-      customerPhone: true,
-      kitchenNotes: true,
-      packagingGross: true,
-      packagingBaseExclTax: true,
-      packagingTax: true,
-      extraChargeGross: true,
-      extraChargeLabel: true,
-      extraChargeBaseExclTax: true,
-      extraChargeTax: true,
-      subtotalExclTax: true,
-      totalTax: true,
-      grandTotal: true,
-      createdAt: true,
-      updatedAt: true,
-      createdBy: { select: { name: true } },
-      items: {
-        select: {
-          id: true,
-          productId: true,
-          sku: true,
-          name: true,
-          nameAlt: true,
-          unitPrice: true,
-          taxRate: true,
-          taxInclusive: true,
-          qty: true,
-          lineBaseExclTax: true,
-          lineTax: true,
-          lineTotal: true,
+  // Parallel: order+items (indexed orderId) + return qty aggregation — one wall-clock RTT
+  const [order, returnedMap] = await Promise.all([
+    prisma.order.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        orderNumber: true,
+        tokenNumber: true,
+        status: true,
+        paymentMethod: true,
+        customerName: true,
+        customerPhone: true,
+        kitchenNotes: true,
+        packagingGross: true,
+        packagingBaseExclTax: true,
+        packagingTax: true,
+        extraChargeGross: true,
+        extraChargeLabel: true,
+        extraChargeBaseExclTax: true,
+        extraChargeTax: true,
+        subtotalExclTax: true,
+        totalTax: true,
+        grandTotal: true,
+        createdAt: true,
+        updatedAt: true,
+        createdBy: { select: { name: true } },
+        items: {
+          select: {
+            id: true,
+            productId: true,
+            sku: true,
+            name: true,
+            nameAlt: true,
+            unitPrice: true,
+            taxRate: true,
+            taxInclusive: true,
+            qty: true,
+            lineBaseExclTax: true,
+            lineTax: true,
+            lineTotal: true,
+          },
+          orderBy: { id: "asc" },
         },
-        orderBy: { id: "asc" },
       },
-    },
-  });
+    }),
+    returnedQtyByOrderItem(id),
+  ]);
   if (!order) return null;
-  const returnedMap = await returnedQtyByOrderItem(order.id);
   return mapOrder(order, returnedMap);
 }
 
@@ -802,7 +869,7 @@ export async function listOrdersAction(opts: {
 }) {
   await requireSession();
 
-  const limit = Math.min(opts.limit ?? 20, 50);
+  const limit = Math.min(opts.limit ?? 25, 50);
   const fromYmd = opts.from?.trim() || dubaiYmd();
   const toYmd = opts.to?.trim() || fromYmd;
   const start = startOfDubaiDay(parseDubaiDateInput(fromYmd));

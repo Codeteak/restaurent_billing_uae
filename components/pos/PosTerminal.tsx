@@ -17,10 +17,12 @@ import {
 import { listActiveCategoriesAction } from "@/app/actions/products";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
+import { setCachedOrderDetail, invalidateCachedOrderDetail } from "@/lib/orders/detail-cache";
 import { printJobsSequential } from "@/lib/print/service";
 import { mergePrintSettings } from "@/lib/print/localPrefs";
 import { CUSTOMER_HELPER, validateCustomerCheckout } from "@/lib/validation";
 import { cn, formatCurrency } from "@/lib/utils";
+import { useOrdersStore } from "@/store/useOrdersStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -180,24 +182,12 @@ export function PosTerminal() {
         return;
       }
 
-      if (settings) {
-        const jobs = [];
-        if (res.print.customer) {
-          jobs.push({ kind: "CUSTOMER" as const, order: res.order, settings });
-        }
-        if (res.print.kot) {
-          jobs.push({
-            kind: (res.print.kotMode === "REVISED" ? "REVISED_KOT" : "KOT") as "KOT" | "REVISED_KOT",
-            order: res.order,
-            settings,
-            kotDiffs: "kotDiffs" in res ? res.kotDiffs : undefined,
-          });
-        }
-        if (jobs.length) {
-          const printRes = await printJobsSequential(jobs);
-          if (!printRes.ok) toast.error(printRes.error || "Print issue");
-        }
-      }
+      // Unblock UI immediately — print runs after cart reset (non-blocking for cashier)
+      invalidateCachedOrderDetail(res.order.id);
+      setCachedOrderDetail(res.order);
+      useOrdersStore.getState().upsertFromOrder(res.order);
+      store.resetCart();
+      setCartOpen(false);
 
       if (editingId) {
         toast.success(`Order ${res.order.orderNumber} updated`, {
@@ -216,8 +206,25 @@ export function PosTerminal() {
         toast.success(`Bill ${res.order.orderNumber} · Token #${res.order.tokenNumber}`);
       }
 
-      store.resetCart();
-      setCartOpen(false);
+      if (settings) {
+        const jobs = [];
+        if (res.print.customer) {
+          jobs.push({ kind: "CUSTOMER" as const, order: res.order, settings });
+        }
+        if (res.print.kot) {
+          jobs.push({
+            kind: (res.print.kotMode === "REVISED" ? "REVISED_KOT" : "KOT") as "KOT" | "REVISED_KOT",
+            order: res.order,
+            settings,
+            kotDiffs: "kotDiffs" in res ? res.kotDiffs : undefined,
+          });
+        }
+        if (jobs.length) {
+          void printJobsSequential(jobs).then((printRes) => {
+            if (!printRes.ok) toast.error(printRes.error || "Print issue");
+          });
+        }
+      }
     });
   };
 

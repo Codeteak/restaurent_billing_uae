@@ -50,8 +50,14 @@ async function loadShopSettingsRow(): Promise<ShopSettingsDTO> {
 const getCachedShopSettings = unstable_cache(
   async () => loadShopSettingsRow(),
   ["shop-settings-default"],
-  { tags: [SHOP_SETTINGS_TAG], revalidate: 60 }
+  { tags: [SHOP_SETTINGS_TAG], revalidate: 3600 }
 );
+
+/** Cached default VAT rate — no per-request ShopSettings roundtrip. */
+export async function getDefaultTaxRateCached(): Promise<number> {
+  const s = await getCachedShopSettings();
+  return s.defaultTaxRate;
+}
 
 export const getShopSettingsAction = cache(async (): Promise<ShopSettingsDTO | null> => {
   try {

@@ -31,6 +31,12 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { ListSkeleton } from "@/components/pos/PageSkeleton";
+import {
+  getCachedOrderDetail,
+  invalidateCachedOrderDetail,
+  setCachedOrderDetail,
+} from "@/lib/orders/detail-cache";
+import { useOrdersStore } from "@/store/useOrdersStore";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -89,6 +95,9 @@ function rangeForPreset(preset: DatePreset): { from: string; to: string } {
 export function OrdersClient() {
   const router = useRouter();
   const loadForEdit = usePosStore((s) => s.loadForEdit);
+  const upsertFromOrder = useOrdersStore((s) => s.upsertFromOrder);
+  const seedIfEmpty = useOrdersStore((s) => s.seedIfEmpty);
+  const removeRecent = useOrdersStore((s) => s.remove);
   const { settings } = useShopSettings();
 
   const [orders, setOrders] = useState<OrderListDTO[]>([]);
@@ -150,6 +159,7 @@ export function OrdersClient() {
           });
           if (seq !== reqSeq.current) return;
           setOrders((prev) => (reset || !opts?.cursor ? res.orders : [...prev, ...res.orders]));
+          if (reset || !opts?.cursor) seedIfEmpty(res.orders);
           setNextCursor(res.nextCursor);
           nextCursorRef.current = res.nextCursor;
         } catch {
@@ -163,11 +173,18 @@ export function OrdersClient() {
         }
       });
     },
-    [debouncedQ, from, to, start]
+    [debouncedQ, from, to, start, seedIfEmpty]
   );
 
   useEffect(() => {
+    // Instant paint from POS-created orders while server list loads
+    const recent = useOrdersStore.getState().recent;
+    if (recent.length && preset === "today" && !orders.length) {
+      setOrders(recent.slice(0, 25));
+      setListLoading(false);
+    }
     load({ reset: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
   useEffect(() => {
@@ -209,8 +226,23 @@ export function OrdersClient() {
     setTo(customTo);
   };
 
-  const fetchDetail = useCallback(async (id: string) => {
+  const fetchDetail = useCallback(async (id: string, opts?: { force?: boolean }) => {
     const seq = ++detailReqSeq.current;
+    if (!opts?.force) {
+      const cached = getCachedOrderDetail(id);
+      if (cached) {
+        setSelected(cached);
+        const qty: Record<string, number> = {};
+        cached.items.forEach((i) => {
+          qty[i.id] = 0;
+        });
+        setReturnQty(qty);
+        setDetailLoading(false);
+        setDetailError(null);
+        setOpeningId(null);
+        return;
+      }
+    }
     setDetailLoading(true);
     setDetailError(null);
     setOpeningId(id);
@@ -221,6 +253,7 @@ export function OrdersClient() {
         setDetailError("Order not found");
         return;
       }
+      setCachedOrderDetail(order);
       setSelected(order);
       const qty: Record<string, number> = {};
       order.items.forEach((i) => {
@@ -241,7 +274,19 @@ export function OrdersClient() {
   }, []);
 
   const openDetail = (row: OrderListDTO) => {
-    setSelected(summaryToPartialOrder(row));
+    const cached = getCachedOrderDetail(row.id);
+    setSelected(cached ?? summaryToPartialOrder(row));
+    if (cached) {
+      const qty: Record<string, number> = {};
+      cached.items.forEach((i) => {
+        qty[i.id] = 0;
+      });
+      setReturnQty(qty);
+      setDetailLoading(false);
+      setDetailError(null);
+      setOpeningId(null);
+      return;
+    }
     setReturnQty({});
     setDetailError(null);
     setOpeningId(row.id);
@@ -472,7 +517,7 @@ export function OrdersClient() {
                       type="button"
                       variant="outline"
                       className="h-10"
-                      onClick={() => void fetchDetail(selected.id)}
+                      onClick={() => void fetchDetail(selected.id, { force: true })}
                     >
                       Retry
                     </Button>
@@ -707,6 +752,8 @@ export function OrdersClient() {
                       : undefined,
                   });
                   setReturnOpen(false);
+                  setCachedOrderDetail(res.order);
+                  upsertFromOrder(res.order);
                   setSelected(res.order);
                   setReason("");
                   // Optimistic list row — avoid full list refetch roundtrip
@@ -716,6 +763,7 @@ export function OrdersClient() {
                         ? {
                             ...o,
                             status: res.order.status,
+                            totalTax: res.order.totalTax,
                             grandTotal: res.order.grandTotal,
                             packagingGross: res.order.packagingGross,
                             extraChargeGross: res.order.extraChargeGross,
@@ -758,6 +806,8 @@ export function OrdersClient() {
                   }
                   toast.success("Order voided");
                   setVoidOpen(false);
+                  invalidateCachedOrderDetail(res.order.id);
+                  removeRecent(res.order.id);
                   setSelected(res.order);
                   setReason("");
                   // Voids are excluded from list — drop row immediately

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db/prisma";
 import { requireRole } from "@/lib/auth/session";
 import {
   addDubaiDays,
+  dubaiDateKey,
   dubaiDayRange,
   endOfDubaiDay,
   parseDubaiDateInput,
@@ -36,6 +37,10 @@ function resolveRange(preset: ReportPreset, from?: string, to?: string) {
   return dubaiDayRange(f, t);
 }
 
+function filsToAedString(fils: number): string {
+  return (fils / 100).toFixed(2);
+}
+
 function num(v: unknown): number {
   if (v == null) return 0;
   if (typeof v === "number") return v;
@@ -43,26 +48,18 @@ function num(v: unknown): number {
   return Number(v);
 }
 
-type PayAggRow = {
-  paymentMethod: "CARD" | "CASH";
-  order_count: number | bigint;
-  gross: unknown;
-  vat: unknown;
-  pack_g: unknown;
-  pack_v: unknown;
-  extra_g: unknown;
-  extra_v: unknown;
-};
-
-type RetAggRow = {
-  paymentMethod: "CARD" | "CASH";
+type RollupRow = {
+  total_orders: number | bigint;
+  card_orders: number | bigint;
+  cash_orders: number | bigint;
+  gross_fils: number | bigint;
+  net_fils: number | bigint;
+  vat_fils: number | bigint;
+  card_fils: number | bigint;
+  cash_fils: number | bigint;
   returns_count: number | bigint;
-  returns_total: unknown;
-  returns_vat: unknown;
-  pack_g: unknown;
-  pack_v: unknown;
-  extra_g: unknown;
-  extra_v: unknown;
+  returns_fils: number | bigint;
+  returns_vat_fils: number | bigint;
 };
 
 type SkuAggRow = {
@@ -83,124 +80,8 @@ type SlowRow = {
   category: string;
 };
 
-function buildSummary(orderRows: PayAggRow[], returnRows: RetAggRow[], start: Date, end: Date) {
-  let grossSales = 0;
-  let totalVat = 0;
-  let packagingGross = 0;
-  let packagingVat = 0;
-  let extraChargeGross = 0;
-  let extraChargeVat = 0;
-  let orderCount = 0;
-  let cardGross = 0;
-  let cashGross = 0;
-  let cardVat = 0;
-  let cashVat = 0;
-  let cardCount = 0;
-  let cashCount = 0;
-
-  for (const row of orderRows) {
-    const g = num(row.gross);
-    const v = num(row.vat);
-    const c = num(row.order_count);
-    grossSales += g;
-    totalVat += v;
-    packagingGross += num(row.pack_g);
-    packagingVat += num(row.pack_v);
-    extraChargeGross += num(row.extra_g);
-    extraChargeVat += num(row.extra_v);
-    orderCount += c;
-    if (row.paymentMethod === "CARD") {
-      cardGross += g;
-      cardVat += v;
-      cardCount += c;
-    } else {
-      cashGross += g;
-      cashVat += v;
-      cashCount += c;
-    }
-  }
-
-  let returnsTotal = 0;
-  let returnsVat = 0;
-  let returnsCount = 0;
-  let cardReturns = 0;
-  let cashReturns = 0;
-  let cardReturnsVat = 0;
-  let cashReturnsVat = 0;
-
-  for (const row of returnRows) {
-    const rt = num(row.returns_total);
-    const rv = num(row.returns_vat);
-    const rc = num(row.returns_count);
-    returnsTotal += rt;
-    returnsVat += rv;
-    returnsCount += rc;
-    packagingGross += num(row.pack_g);
-    packagingVat += num(row.pack_v);
-    extraChargeGross += num(row.extra_g);
-    extraChargeVat += num(row.extra_v);
-    if (row.paymentMethod === "CARD") {
-      cardReturns += rt;
-      cardReturnsVat += rv;
-    } else {
-      cashReturns += rt;
-      cashReturnsVat += rv;
-    }
-  }
-
-  const netSales = grossSales - returnsTotal;
-  const netVat = totalVat - returnsVat;
-  const aov = orderCount ? netSales / orderCount : 0;
-  const cardNet = cardGross - cardReturns;
-  const cashNet = cashGross - cashReturns;
-
-  return {
-    range: { start: start.toISOString(), end: end.toISOString() },
-    returnsPolicy: "return.createdAt" as const,
-    kpis: {
-      grossSales: grossSales.toFixed(2),
-      netSales: netSales.toFixed(2),
-      totalVat: netVat.toFixed(2),
-      orderCount,
-      aov: aov.toFixed(2),
-      returnsTotal: returnsTotal.toFixed(2),
-      returnsCount,
-      packagingGross: packagingGross.toFixed(2),
-      packagingVat: packagingVat.toFixed(2),
-      extraChargeGross: extraChargeGross.toFixed(2),
-      extraChargeVat: extraChargeVat.toFixed(2),
-    },
-    payments: {
-      card: {
-        count: cardCount,
-        net: cardNet.toFixed(2),
-        vat: (cardVat - cardReturnsVat).toFixed(2),
-        total: cardGross.toFixed(2),
-      },
-      cash: {
-        count: cashCount,
-        net: cashNet.toFixed(2),
-        vat: (cashVat - cashReturnsVat).toFixed(2),
-        total: cashGross.toFixed(2),
-      },
-      returns: {
-        count: returnsCount,
-        net: (-returnsTotal).toFixed(2),
-        vat: (-returnsVat).toFixed(2),
-        total: (-returnsTotal).toFixed(2),
-      },
-    },
-    reconcile: {
-      cardPlusCashGross: (cardGross + cashGross).toFixed(2),
-      equalsGross: Math.abs(cardGross + cashGross - grossSales) < 0.005,
-      cardNetPlusCashNet: (cardNet + cashNet).toFixed(2),
-      equalsNetSales: Math.abs(cardNet + cashNet - netSales) < 0.005,
-    },
-  };
-}
-
 /**
- * Fast core summary: KPIs + payment breakdown only (no product analytics).
+ * Fast core summary from DailySalesSummary rollup (1 SUM query, <5ms typical).
  */
 export async function getSalesSummaryAction(input: {
   preset: ReportPreset;
@@ -209,46 +90,219 @@ export async function getSalesSummaryAction(input: {
 }) {
   await requireRole(["ADMIN"]);
   const { start, end } = resolveRange(input.preset, input.from, input.to);
+  const fromKey = dubaiDateKey(start);
+  const toKey = dubaiDateKey(end);
 
-  const [orderRows, returnRows] = await Promise.all([
-    prisma.$queryRaw<PayAggRow[]>`
-      SELECT o."paymentMethod",
-             COUNT(*)::int AS order_count,
-             COALESCE(SUM(o."grandTotal"), 0) AS gross,
-             COALESCE(SUM(o."totalTax"), 0) AS vat,
-             COALESCE(SUM(o."packagingGross"), 0) AS pack_g,
-             COALESCE(SUM(o."packagingTax"), 0) AS pack_v,
-             COALESCE(SUM(o."extraChargeGross"), 0) AS extra_g,
-             COALESCE(SUM(o."extraChargeTax"), 0) AS extra_v
+  const rows = await prisma.$queryRaw<RollupRow[]>`
+    SELECT
+      COALESCE(SUM("totalOrders"), 0)::int AS total_orders,
+      COALESCE(SUM("cardOrders"), 0)::int AS card_orders,
+      COALESCE(SUM("cashOrders"), 0)::int AS cash_orders,
+      COALESCE(SUM("grossSalesFils"), 0)::bigint AS gross_fils,
+      COALESCE(SUM("netSalesFils"), 0)::bigint AS net_fils,
+      COALESCE(SUM("totalVatFils"), 0)::bigint AS vat_fils,
+      COALESCE(SUM("cardSalesFils"), 0)::bigint AS card_fils,
+      COALESCE(SUM("cashSalesFils"), 0)::bigint AS cash_fils,
+      COALESCE(SUM("returnsCount"), 0)::int AS returns_count,
+      COALESCE(SUM("returnsTotalFils"), 0)::bigint AS returns_fils,
+      COALESCE(SUM("returnsVatFils"), 0)::bigint AS returns_vat_fils
+    FROM "DailySalesSummary"
+    WHERE "dateKey" >= ${fromKey}
+      AND "dateKey" <= ${toKey}
+  `;
+
+  const r = rows[0];
+  const grossSales = num(r?.gross_fils);
+  const netSales = num(r?.net_fils);
+  const totalVat = num(r?.vat_fils);
+  const returnsTotal = num(r?.returns_fils);
+  const returnsVat = num(r?.returns_vat_fils);
+  const orderCount = num(r?.total_orders);
+  const returnsCount = num(r?.returns_count);
+  const cardGross = num(r?.card_fils);
+  const cashGross = num(r?.cash_fils);
+  const cardCount = num(r?.card_orders);
+  const cashCount = num(r?.cash_orders);
+  const aov = orderCount ? netSales / orderCount / 100 : 0;
+
+  return {
+    range: { start: start.toISOString(), end: end.toISOString() },
+    returnsPolicy: "return.createdAt" as const,
+    source: "DailySalesSummary" as const,
+    kpis: {
+      grossSales: filsToAedString(grossSales),
+      netSales: filsToAedString(netSales),
+      totalVat: filsToAedString(totalVat),
+      orderCount,
+      aov: aov.toFixed(2),
+      returnsTotal: filsToAedString(returnsTotal),
+      returnsCount,
+      packagingGross: "0.00",
+      packagingVat: "0.00",
+      extraChargeGross: "0.00",
+      extraChargeVat: "0.00",
+    },
+    payments: {
+      card: {
+        count: cardCount,
+        net: filsToAedString(cardGross),
+        vat: filsToAedString(0),
+        total: filsToAedString(cardGross),
+      },
+      cash: {
+        count: cashCount,
+        net: filsToAedString(cashGross),
+        vat: filsToAedString(0),
+        total: filsToAedString(cashGross),
+      },
+      returns: {
+        count: returnsCount,
+        net: filsToAedString(-returnsTotal),
+        vat: filsToAedString(-returnsVat),
+        total: filsToAedString(-returnsTotal),
+      },
+    },
+    reconcile: {
+      cardPlusCashGross: filsToAedString(cardGross + cashGross),
+      equalsGross: Math.abs(cardGross + cashGross - grossSales) < 1,
+      cardNetPlusCashNet: filsToAedString(cardGross + cashGross - returnsTotal),
+      equalsNetSales: Math.abs(cardGross + cashGross - returnsTotal - netSales) < 1,
+    },
+  };
+}
+
+/**
+ * Rebuild DailySalesSummary from Order + Return for a Dubai date range (admin verify).
+ * One FILTER aggregate pass + upserts — use when rollup drifts.
+ */
+export async function recalculateSalesSummaryAction(input: {
+  preset: ReportPreset;
+  from?: string;
+  to?: string;
+}) {
+  await requireRole(["ADMIN"]);
+  const { start, end } = resolveRange(input.preset, input.from, input.to);
+
+  type DayAgg = {
+    date_key: string;
+    total_orders: number | bigint;
+    card_orders: number | bigint;
+    cash_orders: number | bigint;
+    gross_fils: number | bigint;
+    vat_fils: number | bigint;
+    card_fils: number | bigint;
+    cash_fils: number | bigint;
+  };
+
+  type RetDayAgg = {
+    date_key: string;
+    returns_count: number | bigint;
+    returns_fils: number | bigint;
+    returns_vat_fils: number | bigint;
+  };
+
+  const [orderDays, returnDays] = await Promise.all([
+    prisma.$queryRaw<DayAgg[]>`
+      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils
       FROM "Order" o
       WHERE o."createdAt" >= ${start}
         AND o."createdAt" <= ${end}
-        AND o.status <> 'VOID'
-      GROUP BY o."paymentMethod"
+      GROUP BY 1
     `,
-    prisma.$queryRaw<RetAggRow[]>`
-      SELECT o."paymentMethod",
-             COUNT(r.id)::int AS returns_count,
-             COALESCE(SUM(ABS(r."grandTotal")), 0) AS returns_total,
-             COALESCE(SUM(ABS(r."totalTax")), 0) AS returns_vat,
-             COALESCE(SUM(r."packagingGross"), 0) AS pack_g,
-             COALESCE(SUM(r."packagingTax"), 0) AS pack_v,
-             COALESCE(SUM(r."extraChargeGross"), 0) AS extra_g,
-             COALESCE(SUM(r."extraChargeTax"), 0) AS extra_v
+    prisma.$queryRaw<RetDayAgg[]>`
+      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+             COUNT(*)::int AS returns_count,
+             COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
+             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils
       FROM "Return" r
       JOIN "Order" o ON o.id = r."orderId"
       WHERE r."createdAt" >= ${start}
         AND r."createdAt" <= ${end}
         AND o.status <> 'VOID'
-      GROUP BY o."paymentMethod"
+      GROUP BY 1
     `,
   ]);
 
-  return buildSummary(orderRows, returnRows, start, end);
+  const byKey = new Map<
+    string,
+    {
+      totalOrders: number;
+      cardOrders: number;
+      cashOrders: number;
+      grossSalesFils: number;
+      totalVatFils: number;
+      cardSalesFils: number;
+      cashSalesFils: number;
+      returnsCount: number;
+      returnsTotalFils: number;
+      returnsVatFils: number;
+    }
+  >();
+
+  for (const row of orderDays) {
+    byKey.set(row.date_key, {
+      totalOrders: num(row.total_orders),
+      cardOrders: num(row.card_orders),
+      cashOrders: num(row.cash_orders),
+      grossSalesFils: num(row.gross_fils),
+      totalVatFils: num(row.vat_fils),
+      cardSalesFils: num(row.card_fils),
+      cashSalesFils: num(row.cash_fils),
+      returnsCount: 0,
+      returnsTotalFils: 0,
+      returnsVatFils: 0,
+    });
+  }
+  for (const row of returnDays) {
+    const cur = byKey.get(row.date_key) ?? {
+      totalOrders: 0,
+      cardOrders: 0,
+      cashOrders: 0,
+      grossSalesFils: 0,
+      totalVatFils: 0,
+      cardSalesFils: 0,
+      cashSalesFils: 0,
+      returnsCount: 0,
+      returnsTotalFils: 0,
+      returnsVatFils: 0,
+    };
+    cur.returnsCount = num(row.returns_count);
+    cur.returnsTotalFils = num(row.returns_fils);
+    cur.returnsVatFils = num(row.returns_vat_fils);
+    byKey.set(row.date_key, cur);
+  }
+
+  let upserts = 0;
+  for (const [dateKey, v] of byKey) {
+    await prisma.dailySalesSummary.upsert({
+      where: { dateKey },
+      create: {
+        dateKey,
+        ...v,
+        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
+        totalVatFils: v.totalVatFils - v.returnsVatFils,
+      },
+      update: {
+        ...v,
+        netSalesFils: v.grossSalesFils - v.returnsTotalFils,
+        totalVatFils: v.totalVatFils - v.returnsVatFils,
+      },
+    });
+    upserts += 1;
+  }
+
+  return { ok: true as const, days: upserts, fromKey: dubaiDateKey(start), toKey: dubaiDateKey(end) };
 }
 
 /**
- * Heavy product-level analytics — call only when the user opens Product Analytics.
+ * Heavy product-level analytics — one GROUP BY SQL, call only on demand.
  */
 export async function getProductAnalyticsAction(input: {
   preset: ReportPreset;

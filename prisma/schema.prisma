@@ -100,7 +100,7 @@ model Product {
   updatedAt    DateTime @updatedAt
 
   // sku has @unique → indexed for bulk upsert / lookups
-  @@index([isActive, category])
+  @@index([isActive, category, name])
   @@index([updatedAt])
   @@index([name])
 }
@@ -136,10 +136,14 @@ model Order {
   items     OrderItem[]
   returns   Return[]
 
-  @@index([createdAt, status])
-  @@index([createdAt, id])
-  @@index([paymentMethod, createdAt])
-  // orderNumber is @unique — no redundant single-column index
+  // Keyset list pagination (createdAt DESC, id DESC)
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  // Status / payment filters for reports & history
+  @@index([status, createdAt(sort: Desc)])
+  @@index([paymentMethod, createdAt(sort: Desc)])
+  // Prefix / exact search
+  @@index([customerPhone])
+  // orderNumber is @unique — indexed automatically
 }
 
 model OrderItem {
@@ -161,6 +165,7 @@ model OrderItem {
 
   @@index([orderId])
   @@index([sku])
+  @@index([productId])
 }
 
 model Return {
@@ -226,4 +231,25 @@ model OrderCounter {
   dateKey      String @id
   lastOrderSeq Int    @default(0)
   lastToken    Int    @default(0)
+}
+
+/**
+ * Pre-aggregated daily KPIs (Asia/Dubai dateKey = YYYYMMDD).
+ * Updated atomically inside order create / edit / void / return transactions.
+ * Amounts are integer fils (1 AED = 100 fils) to avoid float drift.
+ */
+model DailySalesSummary {
+  dateKey           String   @id
+  totalOrders       Int      @default(0)
+  cardOrders        Int      @default(0)
+  cashOrders        Int      @default(0)
+  grossSalesFils    Int      @default(0)
+  netSalesFils      Int      @default(0)
+  totalVatFils      Int      @default(0)
+  cardSalesFils     Int      @default(0)
+  cashSalesFils     Int      @default(0)
+  returnsCount      Int      @default(0)
+  returnsTotalFils  Int      @default(0)
+  returnsVatFils    Int      @default(0)
+  updatedAt         DateTime @updatedAt
 }
