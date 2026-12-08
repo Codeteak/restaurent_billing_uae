@@ -149,6 +149,19 @@ describe("UAE FTA fils VAT (VATP006-style)", () => {
     expect(Math.abs(r1.taxFils + r2.taxFils - sold.lineTaxFils)).toBeLessThanOrEqual(1);
   });
 
+  it("odd snapshot partial return keeps base+tax=total identity", () => {
+    // Independently rounded proportions would diverge; residual base fixes it
+    const ret = proportionalReturnFromSnapshot({
+      soldQty: 2,
+      returnQty: 1,
+      lineBaseExclTaxAed: 10.01,
+      lineTaxAed: 0.5,
+      lineTotalAed: 10.51,
+    });
+    expect(ret.baseFils + ret.taxFils).toBe(ret.totalFils);
+    expect(ret.totalFils).toBe(Math.round((1051 * 1) / 2));
+  });
+
   it("qty=1 full return refunds the entire line snapshot", () => {
     const sold = calcLineTax({ unitPriceAed: 105, qty: 1, taxRate: 5, taxInclusive: true });
     const rem = Math.max(0, 1 - 0);

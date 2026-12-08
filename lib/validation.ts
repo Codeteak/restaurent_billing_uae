@@ -329,7 +329,11 @@ export const productInputSchema = z.object({
   nameAlt: z.string().max(160).optional().nullable(),
   category: z.string().min(1).max(80),
   price: z.coerce.number().positive().max(999999.99),
-  taxRate: z.coerce.number().min(0).max(100).default(5),
+  /** Omit to inherit shop `defaultTaxRate` (single + bulk). */
+  taxRate: z.preprocess(
+    (v) => (v === "" || v === null || v === undefined ? undefined : v),
+    z.coerce.number().min(0).max(100).optional()
+  ),
   taxInclusive: z.boolean().default(true),
   isActive: z.boolean().default(true),
   description: z.string().max(500).optional().nullable(),

@@ -653,39 +653,56 @@ export async function voidOrderAction(input: unknown) {
   }
 
   const dateKey = dubaiDateKey(existing.createdAt);
-  const summaryDelta = orderVoidDelta({
-    paymentMethod: existing.paymentMethod,
-    grandTotal: decimalToNumber(existing.grandTotal),
-    totalTax: decimalToNumber(existing.totalTax),
-    packagingGross: decimalToNumber(existing.packagingGross),
-    packagingTax: decimalToNumber(existing.packagingTax),
-    extraChargeGross: decimalToNumber(existing.extraChargeGross),
-    extraChargeTax: decimalToNumber(existing.extraChargeTax),
-  });
 
-  const order = await prisma.$transaction(async (tx) => {
-    const updated = await tx.order.update({
-      where: { id: existing.id },
-      data: { status: "VOID", updatedById: user.id },
-      include: { items: true, createdBy: { select: { name: true } } },
+  let order;
+  try {
+    order = await prisma.$transaction(async (tx) => {
+      // Re-lock status inside the transaction (blocks concurrent double-void rollup drift)
+      const locked = await tx.order.findUnique({ where: { id: existing.id } });
+      if (!locked) throw new Error("Order not found");
+      if (locked.status === "VOID") throw new Error("Already voided");
+      if (locked.status === "RETURNED" || locked.status === "PARTIALLY_RETURNED") {
+        throw new Error("Cannot void returned orders — reverse via returns only");
+      }
+
+      const summaryDelta = orderVoidDelta({
+        paymentMethod: locked.paymentMethod,
+        grandTotal: decimalToNumber(locked.grandTotal),
+        totalTax: decimalToNumber(locked.totalTax),
+        packagingGross: decimalToNumber(locked.packagingGross),
+        packagingTax: decimalToNumber(locked.packagingTax),
+        extraChargeGross: decimalToNumber(locked.extraChargeGross),
+        extraChargeTax: decimalToNumber(locked.extraChargeTax),
+      });
+
+      const updated = await tx.order.update({
+        where: { id: locked.id },
+        data: { status: "VOID", updatedById: user.id },
+        include: { items: true, createdBy: { select: { name: true } } },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "ORDER_VOID",
+          entityType: "Order",
+          entityId: updated.id,
+          reason: sanitizeText(parsed.data.reason, 500),
+          beforeJson: { status: locked.status },
+          afterJson: { status: "VOID" },
+        },
+      });
+
+      await applyDailySummaryDelta(tx, dateKey, summaryDelta);
+
+      return updated;
     });
-
-    await tx.auditLog.create({
-      data: {
-        actorId: user.id,
-        action: "ORDER_VOID",
-        entityType: "Order",
-        entityId: updated.id,
-        reason: sanitizeText(parsed.data.reason, 500),
-        beforeJson: { status: existing.status },
-        afterJson: { status: "VOID" },
-      },
-    });
-
-    await applyDailySummaryDelta(tx, dateKey, summaryDelta);
-
-    return updated;
-  });
+  } catch (e) {
+    return {
+      ok: false as const,
+      error: e instanceof Error ? e.message : "Void failed",
+    };
+  }
 
   return { ok: true as const, order: mapOrder(order), print: { customer: false, kot: false } };
 }

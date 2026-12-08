@@ -155,7 +155,11 @@ export function previewUnitPrice(unitPriceAed: number, taxRate: number, taxInclu
   };
 }
 
-/** Proportional return of a frozen line snapshot for `returnQty` units. */
+/**
+ * Proportional return of a frozen line snapshot for `returnQty` units.
+ * Refund total and VAT are rounded independently; base is residual so
+ * `baseFils + taxFils === totalFils` always (no 1-fil header drift).
+ */
 export function proportionalReturnFromSnapshot(input: {
   soldQty: number;
   returnQty: number;
@@ -165,8 +169,8 @@ export function proportionalReturnFromSnapshot(input: {
 }): { baseFils: number; taxFils: number; totalFils: number } {
   const sold = Math.max(1, Math.floor(input.soldQty));
   const qty = Math.max(0, Math.min(sold, Math.floor(input.returnQty)));
-  const baseFils = Math.round((toFils(input.lineBaseExclTaxAed) * qty) / sold);
-  const taxFils = Math.round((toFils(input.lineTaxAed) * qty) / sold);
   const totalFils = Math.round((toFils(input.lineTotalAed) * qty) / sold);
+  const taxFils = Math.round((toFils(input.lineTaxAed) * qty) / sold);
+  const baseFils = totalFils - taxFils;
   return { baseFils, taxFils, totalFils };
 }

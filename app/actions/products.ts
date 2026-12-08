@@ -189,7 +189,7 @@ export async function quickPatchProductAction(input: {
   if (!input.id) return { ok: false as const, error: "Missing product id" };
   const data: Prisma.ProductUpdateInput = {};
   if (typeof input.price === "number") {
-    if (!Number.isFinite(input.price) || input.price < 0 || input.price > 100_000) {
+    if (!Number.isFinite(input.price) || input.price <= 0 || input.price > 100_000) {
       return { ok: false as const, error: "Invalid price" };
     }
     data.price = input.price;

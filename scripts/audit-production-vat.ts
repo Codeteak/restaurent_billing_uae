@@ -581,32 +581,49 @@ async function auditDailySummary() {
     vat_fils: number | bigint;
     card_fils: number | bigint;
     cash_fils: number | bigint;
+    pack_g_fils: number | bigint;
+    pack_v_fils: number | bigint;
+    extra_g_fils: number | bigint;
+    extra_v_fils: number | bigint;
   };
   type RetAgg = {
     date_key: string;
     returns_count: number | bigint;
     returns_fils: number | bigint;
     returns_vat_fils: number | bigint;
+    pack_g_fils: number | bigint;
+    pack_v_fils: number | bigint;
+    extra_g_fils: number | bigint;
+    extra_v_fils: number | bigint;
   };
 
+  // Match reports.ts: Asia/Dubai civil day (not UTC+4 literal)
   const [orderDays, returnDays, rollups] = await Promise.all([
     prisma.$queryRaw<DayAgg[]>`
-      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(o."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils
       FROM "Order" o
       GROUP BY 1
     `,
     prisma.$queryRaw<RetAgg[]>`
-      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(r."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
-             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils
+             COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,
+             COALESCE(SUM(ROUND(r."packagingGross" * 100)), 0)::bigint AS pack_g_fils,
+             COALESCE(SUM(ROUND(r."packagingTax" * 100)), 0)::bigint AS pack_v_fils,
+             COALESCE(SUM(ROUND(r."extraChargeGross" * 100)), 0)::bigint AS extra_g_fils,
+             COALESCE(SUM(ROUND(r."extraChargeTax" * 100)), 0)::bigint AS extra_v_fils
       FROM "Return" r
       JOIN "Order" o ON o.id = r."orderId"
       WHERE o.status <> 'VOID'
@@ -630,6 +647,10 @@ async function auditDailySummary() {
       returnsTotalFils: number;
       returnsVatFils: number;
       netSalesFils: number;
+      packagingGrossFils: number;
+      packagingVatFils: number;
+      extraGrossFils: number;
+      extraVatFils: number;
     }
   >();
 
@@ -648,6 +669,10 @@ async function auditDailySummary() {
       returnsTotalFils: 0,
       returnsVatFils: 0,
       netSalesFils: n(row.gross_fils),
+      packagingGrossFils: n(row.pack_g_fils),
+      packagingVatFils: n(row.pack_v_fils),
+      extraGrossFils: n(row.extra_g_fils),
+      extraVatFils: n(row.extra_v_fils),
     });
   }
   for (const row of returnDays) {
@@ -663,12 +688,21 @@ async function auditDailySummary() {
       returnsTotalFils: 0,
       returnsVatFils: 0,
       netSalesFils: 0,
+      packagingGrossFils: 0,
+      packagingVatFils: 0,
+      extraGrossFils: 0,
+      extraVatFils: 0,
     };
     cur.returnsCount = n(row.returns_count);
     cur.returnsTotalFils = n(row.returns_fils);
     cur.returnsVatFils = n(row.returns_vat_fils);
     cur.netSalesFils = cur.grossSalesFils - cur.returnsTotalFils;
     cur.totalVatFils = cur.totalVatFils - cur.returnsVatFils;
+    // Return fee columns are already signed (≤0 on full return)
+    cur.packagingGrossFils += n(row.pack_g_fils);
+    cur.packagingVatFils += n(row.pack_v_fils);
+    cur.extraGrossFils += n(row.extra_g_fils);
+    cur.extraVatFils += n(row.extra_v_fils);
     live.set(row.date_key, cur);
   }
 
@@ -684,7 +718,9 @@ async function auditDailySummary() {
         R.totalOrders ||
         R.grossSalesFils ||
         R.returnsCount ||
-        R.returnsTotalFils
+        R.returnsTotalFils ||
+        R.packagingGrossFils ||
+        R.extraGrossFils
       ) {
         fail("summaryExtra", key, `rollup has data but no live orders/returns`);
       }
@@ -708,6 +744,10 @@ async function auditDailySummary() {
       ["returnsVatFils", L.returnsVatFils, R.returnsVatFils],
       ["netSalesFils", L.netSalesFils, R.netSalesFils],
       ["totalVatFils", L.totalVatFils, R.totalVatFils],
+      ["packagingGrossFils", L.packagingGrossFils, R.packagingGrossFils],
+      ["packagingVatFils", L.packagingVatFils, R.packagingVatFils],
+      ["extraGrossFils", L.extraGrossFils, R.extraGrossFils],
+      ["extraVatFils", L.extraVatFils, R.extraVatFils],
     ];
     for (const [field, a, b] of checks) {
       if (a !== b) {
@@ -716,7 +756,7 @@ async function auditDailySummary() {
     }
   }
 
-  console.log(`  rollupDays=${stats.summaryDays} liveDays=${live.size}`);
+  console.log(`  rollupDays=${stats.summaryDays} liveDays=${live.size} (incl packaging/extra KPIs)`);
 }
 
 async function main() {
