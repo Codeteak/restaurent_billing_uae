@@ -6,10 +6,18 @@ import {
   connectBluetoothPrinter,
   disconnectBluetoothPrinter,
   getBluetoothStatus,
+  tryReconnectBluetoothPrinter,
 } from "@/lib/print/bluetooth";
 import { connectUsbPrinter, disconnectUsbPrinter, getUsbStatus } from "@/lib/print/usb";
 import { getNetworkStatus } from "@/lib/print/network";
-import { loadPrinterPrefs, mergePrintSettings, savePrinterPrefs } from "@/lib/print/localPrefs";
+import {
+  DEFAULT_JOB_GAP_MS,
+  getJobGapMs,
+  loadPrinterPrefs,
+  mergePrintSettings,
+  savePrinterPrefs,
+} from "@/lib/print/localPrefs";
+import { getPrintCapabilities } from "@/lib/print/capabilities";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -36,6 +44,7 @@ export function PrinterStatusChip({
   settings: ShopSettingsDTO;
   onSettingsChange: (s: ShopSettingsDTO) => void;
 }) {
+  const caps = getPrintCapabilities();
   const [effective, setEffective] = useState(() => mergePrintSettings(settings));
   const [ble, setBle] = useState(getBluetoothStatus());
   const [usb, setUsb] = useState(getUsbStatus());
@@ -46,10 +55,38 @@ export function PrinterStatusChip({
   const [open, setOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pending, start] = useTransition();
+  const [jobGapMs, setJobGapMs] = useState(getJobGapMs);
 
   useEffect(() => {
-    setEffective(mergePrintSettings(settings));
+    const next = mergePrintSettings(settings);
+    setEffective(next);
+    // Persist coerced SYSTEM on iPhone so prefs stop pointing at Bluetooth
+    const prefs = loadPrinterPrefs();
+    const raw = prefs.printMode || settings.printMode;
+    if (raw !== next.printMode) {
+      savePrinterPrefs({ ...prefs, printMode: next.printMode });
+      onSettingsChange(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-sync when shop settings change
   }, [settings]);
+
+  // Android/desktop: silent reconnect previously paired BLE printer
+  useEffect(() => {
+    if (!caps.bluetooth) return;
+    let cancelled = false;
+    (async () => {
+      const res = await tryReconnectBluetoothPrinter();
+      if (cancelled) return;
+      setBle(getBluetoothStatus());
+      if (res.ok) {
+        patchLocal({ printMode: "BLUETOOTH" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const t = setInterval(() => {
@@ -69,20 +106,21 @@ export function PrinterStatusChip({
     setNet(getNetworkStatus());
   };
 
-  const modeHint =
-    effective.printMode === "SYSTEM"
-      ? "OS printer (USB / Wi‑Fi installed)"
-      : effective.printMode === "BLUETOOTH"
-        ? ble.connected
-          ? `BT: ${ble.deviceName}`
-          : "Bluetooth — connect"
-        : effective.printMode === "USB"
-          ? usb.connected
-            ? `USB: ${usb.deviceName}`
-            : "USB — connect"
-          : net.configured
-            ? `LAN ${net.host}:${net.port}`
-            : "Wi‑Fi — set IP";
+  const modeHint = caps.ios
+    ? "iPhone · AirPrint — Bill prints, cuts, then KOT after a short delay"
+    : effective.printMode === "BLUETOOTH"
+      ? ble.connected
+        ? `Silent BT · ${ble.deviceName}`
+        : "Connect Bluetooth for silent Bill → cut → KOT"
+      : effective.printMode === "USB"
+        ? usb.connected
+          ? `Silent USB · ${usb.deviceName}`
+          : "Connect USB for silent Bill → cut → KOT"
+        : effective.printMode === "NETWORK"
+          ? net.configured
+            ? `Silent LAN · ${net.host}:${net.port}`
+            : "Set printer IP + run print bridge"
+          : caps.summary;
 
   const renderPaperSelect = (fullWidth?: boolean) => (
     <Select
@@ -108,10 +146,10 @@ export function PrinterStatusChip({
         <SelectValue placeholder="Mode" />
       </SelectTrigger>
       <SelectContent position="popper" className="z-[100]">
-        <SelectItem value="SYSTEM">System (USB/Wi‑Fi)</SelectItem>
-        <SelectItem value="BLUETOOTH">Bluetooth</SelectItem>
-        <SelectItem value="USB">USB (WebUSB)</SelectItem>
-        <SelectItem value="NETWORK">Wi‑Fi / Network</SelectItem>
+        <SelectItem value="SYSTEM">System (AirPrint / OS)</SelectItem>
+        {caps.bluetooth && <SelectItem value="BLUETOOTH">Bluetooth</SelectItem>}
+        {caps.usb && <SelectItem value="USB">USB (WebUSB)</SelectItem>}
+        {!caps.ios && <SelectItem value="NETWORK">Wi‑Fi / Network</SelectItem>}
       </SelectContent>
     </Select>
   );
@@ -257,6 +295,16 @@ export function PrinterStatusChip({
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-xs text-muted-foreground">{modeHint}</p>
+            <p className="text-xs rounded-md bg-emerald-50 text-emerald-900 px-2 py-1.5">
+              Create Bill auto-prints: <strong>Customer</strong> → paper cut → wait{" "}
+              {(jobGapMs / 1000).toFixed(0)}s → <strong>KOT</strong>. No extra confirm taps in the
+              app.
+              {caps.ios
+                ? " Safari still shows its print sheet once per ticket (Apple rule)."
+                : ble.connected || usb.connected || (effective.printMode === "NETWORK" && net.configured)
+                  ? " Silent ESC/POS — no browser print dialog."
+                  : " Connect BT/USB (Android/Chrome) for silent printing."}
+            </p>
             <div className="grid gap-2">
               <label className="text-xs font-medium">Paper</label>
               {renderPaperSelect(true)}
@@ -264,6 +312,27 @@ export function PrinterStatusChip({
             <div className="grid gap-2">
               <label className="text-xs font-medium">Mode</label>
               {renderModeSelect(true)}
+            </div>
+            <div className="grid gap-2">
+              <label className="text-xs font-medium">Gap after customer cut (before KOT)</label>
+              <Select
+                value={String(jobGapMs)}
+                onValueChange={(v) => {
+                  const ms = Number(v) || DEFAULT_JOB_GAP_MS;
+                  setJobGapMs(ms);
+                  patchLocal({ jobGapMs: ms });
+                }}
+              >
+                <SelectTrigger className="h-11 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper" className="z-[100]">
+                  <SelectItem value="1500">1.5 sec</SelectItem>
+                  <SelectItem value="3000">3 sec (recommended)</SelectItem>
+                  <SelectItem value="5000">5 sec</SelectItem>
+                  <SelectItem value="8000">8 sec</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             {connectActions}
           </div>
@@ -277,7 +346,7 @@ export function PrinterStatusChip({
         {connectActions}
         {effective.printMode === "SYSTEM" && (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
-            <Printer className="size-3.5" /> System dialog
+            <Printer className="size-3.5" /> {caps.ios ? "AirPrint" : "System"}
           </span>
         )}
         <span className="hidden xl:inline text-[10px] text-muted-foreground max-w-[160px] truncate">

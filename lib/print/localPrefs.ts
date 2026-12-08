@@ -1,6 +1,7 @@
 "use client";
 
 import type { PaperWidth, PrintMode, ShopSettingsDTO } from "@/lib/types";
+import { coercePrintModeForDevice } from "./capabilities";
 
 const KEY = "uae-pos-printer-prefs";
 
@@ -12,7 +13,20 @@ export type PrinterLocalPrefs = {
   networkPort?: number;
   /** Local bridge URL on the counter PC */
   bridgeUrl?: string;
+  /**
+   * Delay (ms) after customer ticket cut before KOT — professional dual-print pacing.
+   * Default 3000.
+   */
+  jobGapMs?: number;
 };
+
+export const DEFAULT_JOB_GAP_MS = 3000;
+
+export function getJobGapMs(): number {
+  const n = loadPrinterPrefs().jobGapMs;
+  if (typeof n === "number" && Number.isFinite(n) && n >= 500 && n <= 15_000) return n;
+  return DEFAULT_JOB_GAP_MS;
+}
 
 export function loadPrinterPrefs(): PrinterLocalPrefs {
   if (typeof window === "undefined") return {};
@@ -30,9 +44,11 @@ export function savePrinterPrefs(prefs: PrinterLocalPrefs) {
 
 export function mergePrintSettings(settings: ShopSettingsDTO): ShopSettingsDTO {
   const prefs = loadPrinterPrefs();
+  const preferred = prefs.printMode || settings.printMode;
   return {
     ...settings,
     paperWidth: prefs.paperWidth || settings.paperWidth,
-    printMode: prefs.printMode || settings.printMode,
+    // iPhone / unsupported browsers → SYSTEM (AirPrint), never stuck on Bluetooth
+    printMode: coercePrintModeForDevice(preferred),
   };
 }

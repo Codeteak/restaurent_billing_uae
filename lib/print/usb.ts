@@ -76,7 +76,10 @@ function findOutEndpoint(dev: USBDevice): { interfaceNumber: number; endpointNum
   return null;
 }
 
-export async function printViaUsb(text: string): Promise<{ ok: boolean; error?: string }> {
+export async function printViaUsb(
+  text: string,
+  opts?: { cut?: "partial" | "full" | "none" }
+): Promise<{ ok: boolean; error?: string }> {
   if (!device?.opened) {
     return { ok: false, error: "USB printer not connected" };
   }
@@ -90,7 +93,7 @@ export async function printViaUsb(text: string): Promise<{ ok: boolean; error?: 
     } catch {
       /* may already be claimed */
     }
-    const data = encodeEscPos(text);
+    const data = encodeEscPos(text, { cut: opts?.cut ?? "partial", feedLines: 3 });
     await writeChunks(
       async (chunk) => {
         await device!.transferOut(ep.endpointNumber, chunk);

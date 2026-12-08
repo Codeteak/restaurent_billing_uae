@@ -31,7 +31,7 @@ export async function printViaNetwork(text: string): Promise<{ ok: boolean; erro
     };
   }
 
-  const bytes = encodeEscPos(text);
+  const bytes = encodeEscPos(text, { cut: "partial", feedLines: 3 });
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!);
   const payload = {

@@ -3,67 +3,185 @@
 import type { PrintJob } from "./types";
 import { CHARS_PER_LINE } from "./types";
 import { renderPrintJob, renderPrintJobHtml } from "./templates";
-import { getBluetoothStatus, printViaBluetooth } from "./bluetooth";
+import {
+  getBluetoothStatus,
+  printViaBluetooth,
+  tryReconnectBluetoothPrinter,
+} from "./bluetooth";
 import { getUsbStatus, printViaUsb } from "./usb";
 import { printViaNetwork } from "./network";
+import {
+  coercePrintModeForDevice,
+  getPrintCapabilities,
+  isSilentPrintMode,
+} from "./capabilities";
+import { getJobGapMs } from "./localPrefs";
 import { toast } from "sonner";
 
-export async function printJobsSequential(jobs: PrintJob[]): Promise<{ ok: boolean; error?: string }> {
-  for (const job of jobs) {
-    const text = renderPrintJob(job);
-    if (!text.trim()) continue;
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 
-    const mode = job.settings.printMode;
-    let handled = false;
+type Channel = "BLUETOOTH" | "USB" | "NETWORK" | "SYSTEM";
 
-    if (mode === "BLUETOOTH") {
-      const status = getBluetoothStatus();
-      if (status.connected) {
-        const res = await printViaBluetooth(text);
-        if (res.ok) handled = true;
-        else toast.message(res.error || "Bluetooth print failed — trying fallback");
-      } else {
-        toast.message("Bluetooth printer not connected — trying fallback");
+async function ensureSilentChannel(mode: Channel): Promise<Channel | null> {
+  const caps = getPrintCapabilities();
+  if (mode === "BLUETOOTH" && caps.bluetooth) {
+    if (getBluetoothStatus().connected) return "BLUETOOTH";
+    const re = await tryReconnectBluetoothPrinter();
+    if (re.ok) return "BLUETOOTH";
+    return null;
+  }
+  if (mode === "USB" && caps.usb) {
+    return getUsbStatus().connected ? "USB" : null;
+  }
+  if (mode === "NETWORK" && !caps.ios) {
+    return "NETWORK";
+  }
+  return null;
+}
+
+async function printSilent(
+  channel: "BLUETOOTH" | "USB" | "NETWORK",
+  text: string,
+  isLast: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  // Partial cut after each ticket; last can still partial (safer on small printers)
+  const cut = isLast ? "partial" : "partial";
+  if (channel === "BLUETOOTH") return printViaBluetooth(text, { cut });
+  if (channel === "USB") return printViaUsb(text, { cut });
+  return printViaNetwork(text);
+}
+
+/**
+ * Professional POS print sequence:
+ * 1) Customer bill → ESC/POS feed + cut (silent on BT/USB/Network)
+ * 2) Wait jobGapMs (default 3s) for cut/eject
+ * 3) Kitchen KOT → cut
+ *
+ * No app “confirm again” prompts. Silent channels need zero OS dialogs.
+ * SYSTEM/AirPrint (iPhone): one Safari sheet per ticket, sequenced with the same delay
+ * (Apple does not allow silent print).
+ */
+export async function printJobsSequential(
+  jobs: PrintJob[]
+): Promise<{ ok: boolean; error?: string }> {
+  const printable = jobs.filter((j) => renderPrintJob(j).trim());
+  if (!printable.length) return { ok: true };
+
+  const preferred = coercePrintModeForDevice(printable[0]!.settings.printMode);
+  const gap = getJobGapMs();
+  const caps = getPrintCapabilities();
+
+  // Prefer silent ESC/POS path when mode supports it
+  let channel: Channel = preferred;
+  if (isSilentPrintMode(preferred)) {
+    const ready = await ensureSilentChannel(preferred as "BLUETOOTH" | "USB" | "NETWORK");
+    if (ready) channel = ready;
+    else {
+      // Not connected — try SYSTEM only after a clear toast (once)
+      if (preferred === "BLUETOOTH" || preferred === "USB") {
+        toast.message("Printer not connected — using system print. Connect in header for silent POS printing.");
       }
-    } else if (mode === "USB") {
-      const status = getUsbStatus();
-      if (status.connected) {
-        const res = await printViaUsb(text);
-        if (res.ok) handled = true;
-        else toast.message(res.error || "USB print failed — trying fallback");
-      } else {
-        toast.message("USB printer not connected — trying fallback");
+      channel = "SYSTEM";
+    }
+  } else {
+    channel = "SYSTEM";
+  }
+
+  if (channel !== "SYSTEM") {
+    for (let i = 0; i < printable.length; i += 1) {
+      const job = printable[i]!;
+      const text = renderPrintJob(job);
+      const res = await printSilent(
+        channel as "BLUETOOTH" | "USB" | "NETWORK",
+        text,
+        i === printable.length - 1
+      );
+      if (!res.ok) {
+        toast.error(res.error || "Print failed");
+        // Fall through remaining jobs via system if silent failed mid-way
+        const rest = printable.slice(i);
+        for (let j = 0; j < rest.length; j += 1) {
+          await systemPrint(rest[j]!);
+          if (j < rest.length - 1) await sleep(gap);
+        }
+        return { ok: false, error: res.error };
       }
-    } else if (mode === "NETWORK") {
-      const res = await printViaNetwork(text);
-      if (res.ok) handled = true;
-      else toast.message(res.error || "Network print failed — trying system print");
+      if (i < printable.length - 1) {
+        // Wait for paper cut / settle before next ticket (customer → KOT)
+        await sleep(gap);
+      }
     }
+    return { ok: true };
+  }
 
-    if (!handled) {
-      // SYSTEM mode, or fallback for any failed direct channel
-      await systemPrint(job);
+  // SYSTEM / AirPrint — sequential tickets with delay (not merged; separate cuts at printer)
+  for (let i = 0; i < printable.length; i += 1) {
+    await systemPrint(printable[i]!);
+    if (i < printable.length - 1) {
+      if (caps.ios) {
+        // Brief pause so first sheet can finish before second print() (still one confirm per ticket)
+        await sleep(Math.max(gap, 2000));
+      } else {
+        await sleep(gap);
+      }
     }
-
-    await new Promise((r) => setTimeout(r, 250));
   }
   return { ok: true };
 }
 
-/**
- * Browser / OS print dialog — covers USB & Wi‑Fi printers installed on the device.
- */
-export function systemPrint(job: PrintJob) {
+function printStyles(widthMm: number, chars: number) {
+  return `
+    @page { size: ${widthMm}mm auto; margin: 1.5mm; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+    body {
+      width: ${widthMm}mm;
+      max-width: ${widthMm}mm;
+      overflow: hidden;
+      font-family: "Courier New", ui-monospace, Menlo, Consolas, monospace;
+    }
+    .receipt { width: 100%; font-size: 11px; line-height: 1.35; padding: 0; }
+    .receipt-pre {
+      margin: 0; padding: 0; width: 100%;
+      font-size: calc((${widthMm}mm - 3mm) / ${chars});
+      line-height: 1.3; white-space: pre; overflow: hidden;
+      font-variant-ligatures: none;
+    }
+    .center { text-align: center; word-break: break-word; }
+    .bold { font-weight: 700; }
+    .title { font-weight: 700; margin: 2px 0 4px; letter-spacing: 0.04em; }
+    .small { font-size: 10px; }
+    .muted { color: #222; }
+    .mono { font-variant-numeric: tabular-nums; }
+    hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+    .row {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 8px; width: 100%;
+    }
+    .row > span:first-child {
+      flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+    }
+    .row > .amt, .row > span:last-child {
+      flex: 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .item { margin: 0 0 6px; }
+    .item-name { font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
+    .item-alt { font-size: 10px; overflow-wrap: anywhere; }
+    .total { font-weight: 700; font-size: 12px; margin-top: 2px; }
+  `;
+}
+
+function openPrintFrame(htmlBody: string, paperWidth: "MM_58" | "MM_80") {
   return new Promise<void>((resolve) => {
     if (typeof document === "undefined") {
       resolve();
       return;
     }
 
-    const paperWidth = job.settings.paperWidth;
     const widthMm = paperWidth === "MM_58" ? 58 : 80;
     const chars = CHARS_PER_LINE[paperWidth];
-    const htmlBody = renderPrintJobHtml(job);
 
     const iframe = document.createElement("iframe");
     iframe.setAttribute("aria-hidden", "true");
@@ -89,45 +207,7 @@ export function systemPrint(job: PrintJob) {
 
     doc.open();
     doc.write(`<!doctype html><html><head><meta charset="utf-8"/><title>Print</title>
-      <style>
-        @page { size: ${widthMm}mm auto; margin: 1.5mm; }
-        * { box-sizing: border-box; }
-        html, body { margin: 0; padding: 0; background: #fff; color: #000; }
-        body {
-          width: ${widthMm}mm;
-          max-width: ${widthMm}mm;
-          overflow: hidden;
-          font-family: "Courier New", ui-monospace, Menlo, Consolas, monospace;
-        }
-        .receipt { width: 100%; font-size: 11px; line-height: 1.35; padding: 0; }
-        .receipt-pre {
-          margin: 0; padding: 0; width: 100%;
-          font-size: calc((${widthMm}mm - 3mm) / ${chars});
-          line-height: 1.3; white-space: pre; overflow: hidden;
-          font-variant-ligatures: none;
-        }
-        .center { text-align: center; word-break: break-word; }
-        .bold { font-weight: 700; }
-        .title { font-weight: 700; margin: 2px 0 4px; letter-spacing: 0.04em; }
-        .small { font-size: 10px; }
-        .muted { color: #222; }
-        .mono { font-variant-numeric: tabular-nums; }
-        hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
-        .row {
-          display: flex; justify-content: space-between; align-items: flex-start;
-          gap: 8px; width: 100%;
-        }
-        .row > span:first-child {
-          flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word;
-        }
-        .row > .amt, .row > span:last-child {
-          flex: 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
-        }
-        .item { margin: 0 0 6px; }
-        .item-name { font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
-        .item-alt { font-size: 10px; overflow-wrap: anywhere; }
-        .total { font-weight: 700; font-size: 12px; margin-top: 2px; }
-      </style></head><body>${htmlBody}</body></html>`);
+      <style>${printStyles(widthMm, chars)}</style></head><body>${htmlBody}</body></html>`);
     doc.close();
 
     const win = iframe.contentWindow;
@@ -143,9 +223,14 @@ export function systemPrint(job: PrintJob) {
         cleanup();
       };
       win?.addEventListener("afterprint", done);
-      setTimeout(done, 1500);
+      setTimeout(done, getPrintCapabilities().ios ? 2800 : 1600);
     };
 
-    setTimeout(runPrint, 200);
+    setTimeout(runPrint, 180);
   });
+}
+
+/** Browser / OS print dialog — AirPrint / installed printers. */
+export function systemPrint(job: PrintJob) {
+  return openPrintFrame(renderPrintJobHtml(job), job.settings.paperWidth);
 }

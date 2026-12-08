@@ -25,7 +25,11 @@ export function getBluetoothStatus() {
 
 export async function connectBluetoothPrinter(): Promise<{ ok: boolean; error?: string; name?: string }> {
   if (!navigator.bluetooth) {
-    return { ok: false, error: "Web Bluetooth not supported in this browser" };
+    return {
+      ok: false,
+      error:
+        "Bluetooth printing needs Chrome/Edge on Android or desktop. On iPhone use System print (AirPrint).",
+    };
   }
   try {
     device = await navigator.bluetooth.requestDevice({
@@ -82,12 +86,15 @@ export async function disconnectBluetoothPrinter() {
   characteristic = null;
 }
 
-export async function printViaBluetooth(text: string): Promise<{ ok: boolean; error?: string }> {
+export async function printViaBluetooth(
+  text: string,
+  opts?: { cut?: "partial" | "full" | "none" }
+): Promise<{ ok: boolean; error?: string }> {
   if (!characteristic || !device?.gatt?.connected) {
     return { ok: false, error: "Printer not connected" };
   }
   try {
-    const data = encodeEscPos(text);
+    const data = encodeEscPos(text, { cut: opts?.cut ?? "partial", feedLines: 3 });
     const write = async (chunk: BufferSource) => {
       if (characteristic!.properties.writeWithoutResponse) {
         await characteristic!.writeValueWithoutResponse(chunk);
@@ -99,5 +106,67 @@ export async function printViaBluetooth(text: string): Promise<{ ok: boolean; er
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Print failed" };
+  }
+}
+
+/** Reconnect a previously permitted BLE printer (Chrome/Android) without picker. */
+export async function tryReconnectBluetoothPrinter(): Promise<{
+  ok: boolean;
+  error?: string;
+  name?: string;
+}> {
+  if (!navigator.bluetooth?.getDevices) {
+    return { ok: false, error: "Auto-reconnect not available" };
+  }
+  if (characteristic && device?.gatt?.connected) {
+    return { ok: true, name: device.name || "Bluetooth Printer" };
+  }
+  try {
+    const devices = await navigator.bluetooth.getDevices();
+    for (const d of devices) {
+      try {
+        device = d;
+        const server = await d.gatt!.connect();
+        let found: BluetoothRemoteGATTCharacteristic | null = null;
+        for (const svc of SERVICE_UUIDS) {
+          try {
+            const service = await server.getPrimaryService(svc);
+            for (const cu of CHAR_UUIDS) {
+              try {
+                found = await service.getCharacteristic(cu);
+                break;
+              } catch {
+                /* next */
+              }
+            }
+            if (found) break;
+          } catch {
+            /* next */
+          }
+        }
+        if (!found) {
+          const services = await server.getPrimaryServices();
+          for (const service of services) {
+            const chars = await service.getCharacteristics();
+            for (const c of chars) {
+              if (c.properties.write || c.properties.writeWithoutResponse) {
+                found = c;
+                break;
+              }
+            }
+            if (found) break;
+          }
+        }
+        if (found) {
+          characteristic = found;
+          return { ok: true, name: d.name || "Bluetooth Printer" };
+        }
+      } catch {
+        /* try next permitted device */
+      }
+    }
+    return { ok: false, error: "No previously paired printer — tap Connect" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Reconnect failed" };
   }
 }
