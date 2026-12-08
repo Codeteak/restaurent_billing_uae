@@ -68,3 +68,17 @@ Open [http://localhost:3000](http://localhost:3000).
 - Use Supabase **pooler** URL with `?pgbouncer=true&connection_limit=1`
 - Catalog sync is delta (`updatedAt > lastSync`); billing taps never hit Postgres per item
 - Orders/history use cursor pagination; reports use aggregated reads
+
+## Production (Vercel + Postgres + CI)
+
+Full company go-live steps (separate Git email, Supabase/Neon, Vercel env, seed, domain, CI/CD):
+
+→ **[docs/PRODUCTION.md](docs/PRODUCTION.md)**
+
+Quick path:
+
+1. Create Supabase/Neon project → copy **pooler** + **direct** URLs  
+2. Import `Codeteak/restaurent_billing_uae` into Vercel  
+3. Set env vars (`DATABASE_URL`, `DIRECT_URL`, `SESSION_SECRET`, `APP_TZ`, …)  
+4. Deploy (`npm run vercel-build` runs migrations) → seed once → configure Settings/TRN  
+5. Protect `main` so PRs must pass GitHub Actions CI
