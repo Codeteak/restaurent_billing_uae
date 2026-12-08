@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
-import { getShopSettingsAction, updateShopSettingsAction } from "@/app/actions/settings";
+import { updateShopSettingsAction } from "@/app/actions/settings";
+import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import type { ShopSettingsDTO } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,17 +10,21 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 
 export function SettingsClient() {
+  const { settings, loading, setSettings, refreshSettings } = useShopSettings();
   const [form, setForm] = useState<ShopSettingsDTO | null>(null);
   const [pending, start] = useTransition();
 
   useEffect(() => {
-    getShopSettingsAction()
-      .then((s) => {
-        if (s) setForm(s);
-        else toast.error("Failed to load settings");
-      })
-      .catch(() => toast.error("Failed to load settings"));
-  }, []);
+    if (settings) setForm(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!settings && !loading) {
+      refreshSettings().then((s) => {
+        if (!s) toast.error("Failed to load settings");
+      });
+    }
+  }, [settings, loading, refreshSettings]);
 
   if (!form) {
     return <div className="p-4 text-muted-foreground">Loading settings…</div>;
@@ -139,6 +144,7 @@ export function SettingsClient() {
                 return;
               }
               setForm(res.settings);
+              setSettings(res.settings);
               toast.success("Settings saved");
             })
           }

@@ -84,7 +84,7 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
 
   lines.push(center(w, settings.shopName));
   if (settings.shopNameAr) lines.push(center(w, settings.shopNameAr));
-  lines.push(center(w, "TAX INVOICE"));
+  lines.push(center(w, "BILL"));
   if (settings.address) {
     for (const part of wrapText(settings.address, w)) lines.push(center(w, part));
   }
@@ -92,7 +92,7 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   if (settings.trn?.trim()) lines.push(center(w, `TRN ${settings.trn.trim()}`));
   lines.push(divider(w));
 
-  lines.push(metaLine(w, "Invoice", order.orderNumber));
+  lines.push(metaLine(w, "Bill", order.orderNumber));
   lines.push(metaLine(w, "Token", String(order.tokenNumber)));
   lines.push(metaLine(w, "Date", formatDubai(new Date(order.createdAt))));
   if (order.customerName) lines.push(metaLine(w, "Customer", order.customerName));
@@ -284,12 +284,12 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
   <div class="receipt">
     <div class="center bold">${escapeHtml(settings.shopName)}</div>
     ${settings.shopNameAr ? `<div class="center" dir="rtl">${escapeHtml(settings.shopNameAr)}</div>` : ""}
-    <div class="center title">TAX INVOICE</div>
+    <div class="center title">BILL</div>
     ${settings.address ? `<div class="center small">${escapeHtml(settings.address)}</div>` : ""}
     ${settings.phone ? `<div class="center small">${escapeHtml(settings.phone)}</div>` : ""}
     ${settings.trn?.trim() ? `<div class="center small">TRN ${escapeHtml(settings.trn.trim())}</div>` : ""}
     <hr/>
-    <div class="row"><span>Invoice</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
+    <div class="row"><span>Bill</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
     <div class="row"><span>Token</span><span>${order.tokenNumber}</span></div>
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date(order.createdAt)))}</span></div>
     ${order.customerName ? `<div class="row"><span>Customer</span><span>${escapeHtml(order.customerName)}</span></div>` : ""}

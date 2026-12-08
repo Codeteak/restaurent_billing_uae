@@ -137,8 +137,9 @@ model Order {
   returns   Return[]
 
   @@index([createdAt, status])
+  @@index([createdAt, id])
   @@index([paymentMethod, createdAt])
-  @@index([orderNumber])
+  // orderNumber is @unique — no redundant single-column index
 }
 
 model OrderItem {
@@ -201,6 +202,7 @@ model ReturnItem {
   return Return @relation(fields: [returnId], references: [id], onDelete: Cascade)
 
   @@index([returnId])
+  @@index([orderItemId])
 }
 
 model AuditLog {

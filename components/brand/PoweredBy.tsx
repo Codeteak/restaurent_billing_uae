@@ -11,7 +11,7 @@ export function PoweredBy({ className = "", compact = false }: PoweredByProps) {
       href="https://codeteak.com"
       target="_blank"
       rel="noopener noreferrer"
-      className={`inline-flex items-center gap-2 rounded-md bg-black px-2.5 py-1.5 text-white/80 hover:text-white transition-colors ${className}`}
+      className={`inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-muted-foreground hover:text-foreground transition-colors ${className}`}
       aria-label="Powered by Codeteak"
     >
       {!compact && <span className="text-[10px] uppercase tracking-wider">Powered by</span>}

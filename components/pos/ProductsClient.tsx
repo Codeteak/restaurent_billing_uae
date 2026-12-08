@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import {
   bulkUpsertProductsAction,
   listProductsAction,
   previewBulkProductsAction,
   upsertProductAction,
 } from "@/app/actions/products";
-import { getShopSettingsAction } from "@/app/actions/settings";
+import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { applyProductsToLocalCache, forceFullCatalogSync } from "@/lib/catalog/memory";
 import { previewUnitPrice } from "@/lib/tax/vat";
 import type { PosProduct, ShopSettingsDTO } from "@/lib/types";
@@ -40,9 +40,11 @@ const emptyForm = (settings?: ShopSettingsDTO | null) => ({
 });
 
 export function ProductsClient() {
+  const { settings } = useShopSettings();
   const [products, setProducts] = useState<PosProduct[]>([]);
-  const [settings, setSettings] = useState<ShopSettingsDTO | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [form, setForm] = useState(emptyForm());
@@ -53,30 +55,47 @@ export function ProductsClient() {
   } | null>(null);
   const [pendingRows, setPendingRows] = useState<unknown[]>([]);
   const [pending, start] = useTransition();
-
-  const reload = () =>
-    listProductsAction({ includeInactive: true }).then(setProducts).catch(() => toast.error("Load failed"));
+  const reqSeq = useRef(0);
 
   useEffect(() => {
-    reload();
-    getShopSettingsAction().then((s) => {
-      if (!s) return;
-      setSettings(s);
-      setForm(emptyForm(s));
-    });
-  }, []);
+    if (settings) setForm((f) => ({ ...f, taxRate: f.taxRate || settings.defaultTaxRate }));
+  }, [settings]);
 
-  const filtered = useMemo(() => {
-    const query = q.trim().toLowerCase();
-    if (!query) return products;
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(query) ||
-        p.sku.toLowerCase().includes(query) ||
-        (p.nameAlt || "").includes(query) ||
-        p.category.toLowerCase().includes(query)
-    );
-  }, [products, q]);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q.trim()), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const load = useCallback(
+    (opts?: { reset?: boolean; cursor?: string | null }) => {
+      const seq = ++reqSeq.current;
+      const reset = !!opts?.reset;
+      start(async () => {
+        try {
+          const res = await listProductsAction({
+            includeInactive: true,
+            q: debouncedQ || undefined,
+            cursor: reset ? null : opts?.cursor,
+            limit: 50,
+          });
+          if (seq !== reqSeq.current) return;
+          setProducts((prev) =>
+            reset || !opts?.cursor ? res.products : [...prev, ...res.products]
+          );
+          setNextCursor(res.nextCursor);
+        } catch {
+          if (seq === reqSeq.current) toast.error("Load failed");
+        }
+      });
+    },
+    [debouncedQ, start]
+  );
+
+  useEffect(() => {
+    load({ reset: true });
+  }, [load]);
+
+  const reload = () => load({ reset: true });
 
   const live = previewUnitPrice(form.price, form.taxRate, form.taxInclusive);
 
@@ -121,7 +140,9 @@ export function ProductsClient() {
   return (
     <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
       <div className="flex flex-wrap gap-2 items-center justify-between">
-        <h1 className="text-xl font-semibold">Products ({products.length})</h1>
+        <h1 className="text-xl font-semibold">
+          Products {products.length ? `(${products.length}${nextCursor ? "+" : ""})` : ""}
+        </h1>
         <div className="flex flex-wrap gap-2">
           <Input
             value={q}
@@ -175,7 +196,7 @@ export function ProductsClient() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((p) => (
+            {products.map((p) => (
               <tr key={p.id} className="border-t">
                 <td className="p-3 font-mono text-xs">{p.sku}</td>
                 <td className="p-3">
@@ -221,9 +242,27 @@ export function ProductsClient() {
                 </td>
               </tr>
             ))}
+            {!pending && products.length === 0 && (
+              <tr>
+                <td colSpan={7} className="p-8 text-center text-muted-foreground">
+                  No products
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
+
+      {nextCursor && (
+        <Button
+          variant="outline"
+          className="h-11"
+          disabled={pending}
+          onClick={() => load({ cursor: nextCursor })}
+        >
+          Load more
+        </Button>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain">

@@ -18,9 +18,15 @@ import {
   totalsReconcile,
 } from "@/lib/tax/vat";
 import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
-import { dubaiDateKey } from "@/lib/timezone";
+import {
+  dubaiDateKey,
+  dubaiYmd,
+  endOfDubaiDay,
+  parseDubaiDateInput,
+  startOfDubaiDay,
+} from "@/lib/timezone";
 import { rateLimit } from "@/lib/auth/rate-limit";
-import type { KotLineDiff, OrderDTO, PaymentMethod } from "@/lib/types";
+import type { KotLineDiff, OrderDTO, OrderListDTO, PaymentMethod } from "@/lib/types";
 import { Prisma } from "@prisma/client";
 
 type OrderItemRow = {
@@ -232,15 +238,14 @@ async function authorizeCartItems(
 }
 
 async function returnedQtyByOrderItem(orderId: string): Promise<Map<string, number>> {
-  const returns = await prisma.return.findMany({
-    where: { orderId },
-    include: { items: true },
+  const rows = await prisma.returnItem.groupBy({
+    by: ["orderItemId"],
+    where: { return: { orderId } },
+    _sum: { qty: true },
   });
   const map = new Map<string, number>();
-  for (const ret of returns) {
-    for (const ri of ret.items) {
-      map.set(ri.orderItemId, (map.get(ri.orderItemId) || 0) + ri.qty);
-    }
+  for (const row of rows) {
+    map.set(row.orderItemId, row._sum.qty || 0);
   }
   return map;
 }
@@ -552,131 +557,172 @@ export async function processReturnAction(input: unknown) {
     return { ok: false as const, error: "Cannot return this order" };
   }
 
-  const alreadyReturned = await returnedQtyByOrderItem(order.id);
   const itemMap = new Map(order.items.map((i) => [i.id, i]));
-  const returnRows: Array<{
-    orderItemId: string;
-    sku: string;
-    name: string;
-    qty: number;
-    lineBaseExclTax: Prisma.Decimal;
-    lineTax: Prisma.Decimal;
-    lineTotal: Prisma.Decimal;
-  }> = [];
-
   for (const r of parsed.data.items) {
-    const oi = itemMap.get(r.orderItemId);
-    if (!oi) return { ok: false as const, error: "Invalid order item" };
-    const prior = alreadyReturned.get(oi.id) || 0;
-    const remaining = oi.qty - prior;
-    if (r.qty > remaining) {
-      return {
-        ok: false as const,
-        error: `Return qty exceeds remaining for ${oi.name} (remaining ${remaining})`,
-      };
+    if (!itemMap.has(r.orderItemId)) {
+      return { ok: false as const, error: "Invalid order item" };
     }
-
-    // Proportional refund of frozen line snapshot (exact fils half-up)
-    const prop = proportionalReturnFromSnapshot({
-      soldQty: oi.qty,
-      returnQty: r.qty,
-      lineBaseExclTaxAed: decimalToNumber(oi.lineBaseExclTax),
-      lineTaxAed: decimalToNumber(oi.lineTax),
-      lineTotalAed: decimalToNumber(oi.lineTotal),
-    });
-
-    returnRows.push({
-      orderItemId: oi.id,
-      sku: oi.sku,
-      name: oi.name,
-      qty: r.qty,
-      lineBaseExclTax: new Prisma.Decimal((-fromFils(prop.baseFils)).toFixed(2)),
-      lineTax: new Prisma.Decimal((-fromFils(prop.taxFils)).toFixed(2)),
-      lineTotal: new Prisma.Decimal((-fromFils(prop.totalFils)).toFixed(2)),
-    });
-  }
-
-  let subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
-  let totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
-  let grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
-
-  // Cumulative full return: every line's prior + this request covers sold qty
-  const fullReturn = order.items.every((oi) => {
-    const prior = alreadyReturned.get(oi.id) || 0;
-    const req = parsed.data.items.find((x) => x.orderItemId === oi.id);
-    const thisQty = req?.qty || 0;
-    return prior + thisQty >= oi.qty;
-  });
-
-  // Full return also refunds packaging + extra (negative amounts on Return)
-  const chargeRefund = fullReturn
-    ? {
-        packagingGross: -decimalToNumber(order.packagingGross),
-        packagingBaseExclTax: -decimalToNumber(order.packagingBaseExclTax),
-        packagingTax: -decimalToNumber(order.packagingTax),
-        extraChargeGross: -decimalToNumber(order.extraChargeGross),
-        extraChargeBaseExclTax: -decimalToNumber(order.extraChargeBaseExclTax),
-        extraChargeTax: -decimalToNumber(order.extraChargeTax),
-      }
-    : {
-        packagingGross: 0,
-        packagingBaseExclTax: 0,
-        packagingTax: 0,
-        extraChargeGross: 0,
-        extraChargeBaseExclTax: 0,
-        extraChargeTax: 0,
-      };
-
-  if (fullReturn) {
-    subtotalExclTax += chargeRefund.packagingBaseExclTax + chargeRefund.extraChargeBaseExclTax;
-    totalTax += chargeRefund.packagingTax + chargeRefund.extraChargeTax;
-    grandTotal += chargeRefund.packagingGross + chargeRefund.extraChargeGross;
   }
 
   const reason = sanitizeMultiline(parsed.data.returnReason, 500);
 
-  const result = await prisma.$transaction(async (tx) => {
-    const ret = await tx.return.create({
-      data: {
-        orderId: order.id,
-        returnReason: reason,
-        packagingGross: chargeRefund.packagingGross,
-        packagingBaseExclTax: chargeRefund.packagingBaseExclTax,
-        packagingTax: chargeRefund.packagingTax,
-        extraChargeGross: chargeRefund.extraChargeGross,
-        extraChargeBaseExclTax: chargeRefund.extraChargeBaseExclTax,
-        extraChargeTax: chargeRefund.extraChargeTax,
+  type ReturnTxResult = {
+    ret: { id: string };
+    updated: typeof order;
+    subtotalExclTax: number;
+    totalTax: number;
+    grandTotal: number;
+    chargeRefund: {
+      packagingGross: number;
+      packagingBaseExclTax: number;
+      packagingTax: number;
+      extraChargeGross: number;
+      extraChargeBaseExclTax: number;
+      extraChargeTax: number;
+    };
+    fullReturn: boolean;
+  };
+
+  let result: ReturnTxResult;
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      // Re-read returned qtys inside the transaction (closes race)
+      const priorRows = await tx.returnItem.groupBy({
+        by: ["orderItemId"],
+        where: { return: { orderId: order.id } },
+        _sum: { qty: true },
+      });
+      const alreadyReturned = new Map(
+        priorRows.map((row) => [row.orderItemId, row._sum.qty || 0])
+      );
+
+      const returnRows: Array<{
+        orderItemId: string;
+        sku: string;
+        name: string;
+        qty: number;
+        lineBaseExclTax: Prisma.Decimal;
+        lineTax: Prisma.Decimal;
+        lineTotal: Prisma.Decimal;
+      }> = [];
+
+      for (const r of parsed.data.items) {
+        const oi = itemMap.get(r.orderItemId)!;
+        const prior = alreadyReturned.get(oi.id) || 0;
+        const remaining = oi.qty - prior;
+        if (r.qty > remaining) {
+          throw new Error(
+            `Return qty exceeds remaining for ${oi.name} (remaining ${remaining})`
+          );
+        }
+        const prop = proportionalReturnFromSnapshot({
+          soldQty: oi.qty,
+          returnQty: r.qty,
+          lineBaseExclTaxAed: decimalToNumber(oi.lineBaseExclTax),
+          lineTaxAed: decimalToNumber(oi.lineTax),
+          lineTotalAed: decimalToNumber(oi.lineTotal),
+        });
+        returnRows.push({
+          orderItemId: oi.id,
+          sku: oi.sku,
+          name: oi.name,
+          qty: r.qty,
+          lineBaseExclTax: new Prisma.Decimal((-fromFils(prop.baseFils)).toFixed(2)),
+          lineTax: new Prisma.Decimal((-fromFils(prop.taxFils)).toFixed(2)),
+          lineTotal: new Prisma.Decimal((-fromFils(prop.totalFils)).toFixed(2)),
+        });
+      }
+
+      let subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
+      let totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
+      let grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
+
+      const fullReturn = order.items.every((oi) => {
+        const prior = alreadyReturned.get(oi.id) || 0;
+        const req = parsed.data.items.find((x) => x.orderItemId === oi.id);
+        return prior + (req?.qty || 0) >= oi.qty;
+      });
+
+      const chargeRefund = fullReturn
+        ? {
+            packagingGross: -decimalToNumber(order.packagingGross),
+            packagingBaseExclTax: -decimalToNumber(order.packagingBaseExclTax),
+            packagingTax: -decimalToNumber(order.packagingTax),
+            extraChargeGross: -decimalToNumber(order.extraChargeGross),
+            extraChargeBaseExclTax: -decimalToNumber(order.extraChargeBaseExclTax),
+            extraChargeTax: -decimalToNumber(order.extraChargeTax),
+          }
+        : {
+            packagingGross: 0,
+            packagingBaseExclTax: 0,
+            packagingTax: 0,
+            extraChargeGross: 0,
+            extraChargeBaseExclTax: 0,
+            extraChargeTax: 0,
+          };
+
+      if (fullReturn) {
+        subtotalExclTax +=
+          chargeRefund.packagingBaseExclTax + chargeRefund.extraChargeBaseExclTax;
+        totalTax += chargeRefund.packagingTax + chargeRefund.extraChargeTax;
+        grandTotal += chargeRefund.packagingGross + chargeRefund.extraChargeGross;
+      }
+
+      const ret = await tx.return.create({
+        data: {
+          orderId: order.id,
+          returnReason: reason,
+          packagingGross: chargeRefund.packagingGross,
+          packagingBaseExclTax: chargeRefund.packagingBaseExclTax,
+          packagingTax: chargeRefund.packagingTax,
+          extraChargeGross: chargeRefund.extraChargeGross,
+          extraChargeBaseExclTax: chargeRefund.extraChargeBaseExclTax,
+          extraChargeTax: chargeRefund.extraChargeTax,
+          subtotalExclTax,
+          totalTax,
+          grandTotal,
+          createdById: user.id,
+          items: { create: returnRows },
+        },
+        include: { items: true },
+      });
+
+      const updated = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: fullReturn ? "RETURNED" : "PARTIALLY_RETURNED",
+          updatedById: user.id,
+        },
+        include: { items: true, createdBy: { select: { name: true } } },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "ORDER_RETURN",
+          entityType: "Order",
+          entityId: order.id,
+          reason,
+          afterJson: { returnId: ret.id, fullReturn, grandTotal },
+        },
+      });
+
+      return {
+        ret,
+        updated,
         subtotalExclTax,
         totalTax,
         grandTotal,
-        createdById: user.id,
-        items: { create: returnRows },
-      },
-      include: { items: true },
+        chargeRefund,
+        fullReturn,
+      };
     });
-
-    const updated = await tx.order.update({
-      where: { id: order.id },
-      data: {
-        status: fullReturn ? "RETURNED" : "PARTIALLY_RETURNED",
-        updatedById: user.id,
-      },
-      include: { items: true, createdBy: { select: { name: true } } },
-    });
-
-    await tx.auditLog.create({
-      data: {
-        actorId: user.id,
-        action: "ORDER_RETURN",
-        entityType: "Order",
-        entityId: order.id,
-        reason,
-        afterJson: { returnId: ret.id, fullReturn, grandTotal },
-      },
-    });
-
-    return { ret, updated };
-  });
+  } catch (e) {
+    return {
+      ok: false as const,
+      error: e instanceof Error ? e.message : "Return failed",
+    };
+  }
 
   const returnedMap = await returnedQtyByOrderItem(order.id);
 
@@ -685,13 +731,13 @@ export async function processReturnAction(input: unknown) {
     order: mapOrder(result.updated, returnedMap),
     returnId: result.ret.id,
     returnTotals: {
-      subtotalExclTax: Number(subtotalExclTax).toFixed(2),
-      totalTax: Number(totalTax).toFixed(2),
-      grandTotal: Number(grandTotal).toFixed(2),
-      packagingGross: Number(chargeRefund.packagingGross).toFixed(2),
-      extraChargeGross: Number(chargeRefund.extraChargeGross).toFixed(2),
+      subtotalExclTax: Number(result.subtotalExclTax).toFixed(2),
+      totalTax: Number(result.totalTax).toFixed(2),
+      grandTotal: Number(result.grandTotal).toFixed(2),
+      packagingGross: Number(result.chargeRefund.packagingGross).toFixed(2),
+      extraChargeGross: Number(result.chargeRefund.extraChargeGross).toFixed(2),
       extraChargeLabel: order.extraChargeLabel,
-      fullReturn,
+      fullReturn: result.fullReturn,
     },
     print: { customer: false, kot: false, returnReceipt: false },
   };
@@ -712,29 +758,76 @@ export async function listOrdersAction(opts: {
   cursor?: string | null;
   limit?: number;
   q?: string;
+  from?: string;
+  to?: string;
 }) {
   await requireSession();
+
   const limit = Math.min(opts.limit ?? 20, 50);
+  const fromYmd = opts.from?.trim() || dubaiYmd();
+  const toYmd = opts.to?.trim() || fromYmd;
+  const start = startOfDubaiDay(parseDubaiDateInput(fromYmd));
+  const end = endOfDubaiDay(parseDubaiDateInput(toYmd));
+  const q = opts.q?.trim();
+
+  const searchWhere = q
+    ? q.includes("-") || /^[0-9]{8}/.test(q)
+      ? { orderNumber: { startsWith: q, mode: "insensitive" as const } }
+      : /^\+?\d{7,15}$/.test(q.replace(/\s/g, ""))
+        ? { customerPhone: { contains: q.replace(/\s/g, "") } }
+        : {
+            OR: [
+              { orderNumber: { contains: q, mode: "insensitive" as const } },
+              { customerName: { contains: q, mode: "insensitive" as const } },
+              { customerPhone: { contains: q } },
+            ],
+          }
+    : undefined;
+
   const orders = await prisma.order.findMany({
-    where: opts.q
-      ? {
-          OR: [
-            { orderNumber: { contains: opts.q, mode: "insensitive" } },
-            { customerName: { contains: opts.q, mode: "insensitive" } },
-            { customerPhone: { contains: opts.q } },
-          ],
-        }
-      : undefined,
+    where: {
+      createdAt: { gte: start, lte: end },
+      status: { not: "VOID" },
+      ...(searchWhere || {}),
+    },
     take: limit + 1,
     ...(opts.cursor ? { skip: 1, cursor: { id: opts.cursor } } : {}),
-    orderBy: { createdAt: "desc" },
-    include: { items: true, createdBy: { select: { name: true } } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: {
+      id: true,
+      orderNumber: true,
+      tokenNumber: true,
+      status: true,
+      paymentMethod: true,
+      customerName: true,
+      customerPhone: true,
+      packagingGross: true,
+      extraChargeGross: true,
+      extraChargeLabel: true,
+      grandTotal: true,
+      createdAt: true,
+    },
   });
 
   const hasMore = orders.length > limit;
   const page = hasMore ? orders.slice(0, limit) : orders;
+  const mapped: OrderListDTO[] = page.map((o) => ({
+    id: o.id,
+    orderNumber: o.orderNumber,
+    tokenNumber: o.tokenNumber,
+    status: o.status,
+    paymentMethod: o.paymentMethod,
+    customerName: o.customerName,
+    customerPhone: o.customerPhone,
+    packagingGross: decimalToString(o.packagingGross),
+    extraChargeGross: decimalToString(o.extraChargeGross),
+    extraChargeLabel: o.extraChargeLabel,
+    grandTotal: decimalToString(o.grandTotal),
+    createdAt: o.createdAt.toISOString(),
+  }));
   return {
-    orders: page.map((o) => mapOrder(o)),
+    orders: mapped,
     nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
+    range: { start: start.toISOString(), end: end.toISOString(), from: fromYmd, to: toYmd },
   };
 }

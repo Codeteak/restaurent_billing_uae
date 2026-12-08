@@ -9,8 +9,7 @@ import {
   switchCashierAction,
   switchToAdminAction,
 } from "@/app/actions/auth";
-import { getShopSettingsAction } from "@/app/actions/settings";
-import type { SessionUser, ShopSettingsDTO } from "@/lib/types";
+import type { SessionUser } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { PrinterStatusChip } from "@/components/pos/PrinterStatus";
 import { PoweredBy, YaadroMark } from "@/components/brand/PoweredBy";
+import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { toast } from "sonner";
 import {
   LayoutGrid,
@@ -45,8 +45,8 @@ const nav = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { settings, setSettings } = useShopSettings();
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [settings, setSettings] = useState<ShopSettingsDTO | null>(null);
   const [pin, setPin] = useState("");
   const [adminEmail, setAdminEmail] = useState("admin@yaadro.ae");
   const [adminPass, setAdminPass] = useState("");
@@ -55,7 +55,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     getCurrentUser().then(setUser);
-    getShopSettingsAction().then(setSettings).catch(() => null);
   }, [pathname]);
 
   const filtered = nav.filter((n) => (user ? n.roles.includes(user.role) : false));
@@ -215,14 +214,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main
         className={cn(
           "flex-1 min-h-0 w-full mx-auto max-w-[1600px] flex flex-col",
-          /* room for mobile bottom nav (+ cart bar handled inside POS) */
-          "pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0"
+          /* phones: bottom nav; POS under-xl also has cart bar (handled in PosTerminal) */
+          isPos
+            ? "pb-0"
+            : "pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0"
         )}
       >
         {children}
       </main>
 
-      <footer className="hidden lg:block shrink-0 border-t bg-white/80">
+      {/* Hide footer on POS — reclaim height on short laptop screens */}
+      <footer
+        className={cn(
+          "hidden shrink-0 border-t bg-white/80",
+          !isPos && "lg:block"
+        )}
+      >
         <div className="mx-auto max-w-[1600px] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
           <div className="text-[11px] text-muted-foreground">Yaadro POS · UAE</div>
           <PoweredBy compact />

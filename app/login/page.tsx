@@ -58,7 +58,7 @@ function LoginForm() {
   return (
     <div className="w-full max-w-md space-y-4">
       <div className="flex flex-col items-center gap-3">
-        <YaadroMark variant="logo" className="h-12 rounded-lg bg-black px-3 py-2" />
+        <YaadroMark variant="logo" className="h-12 w-auto" />
       </div>
 
       <Card className="shadow-lg border-emerald-100">

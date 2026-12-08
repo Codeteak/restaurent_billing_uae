@@ -74,6 +74,22 @@ export interface OrderItemDTO {
   lineTotal: string;
 }
 
+/** Slim row for order history list (no line items). */
+export interface OrderListDTO {
+  id: string;
+  orderNumber: string;
+  tokenNumber: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  packagingGross: string;
+  extraChargeGross: string;
+  extraChargeLabel?: string | null;
+  grandTotal: string;
+  createdAt: string;
+}
+
 export interface OrderDTO {
   id: string;
   orderNumber: string;

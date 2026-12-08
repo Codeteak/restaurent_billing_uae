@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { getSalesReportAction, type ReportPreset } from "@/app/actions/reports";
-import { getShopSettingsAction } from "@/app/actions/settings";
+import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
-import type { ShopSettingsDTO } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
-import { formatDubai } from "@/lib/timezone";
+import { dubaiYmd, formatDubai } from "@/lib/timezone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,32 +22,36 @@ const presets: { id: ReportPreset; label: string }[] = [
 ];
 
 export function ReportsClient() {
+  const { settings } = useShopSettings();
   const [preset, setPreset] = useState<ReportPreset>("today");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [from, setFrom] = useState(() => dubaiYmd());
+  const [to, setTo] = useState(() => dubaiYmd());
   const [mode, setMode] = useState<"top" | "slow">("top");
   const [report, setReport] = useState<Report | null>(null);
-  const [settings, setSettings] = useState<ShopSettingsDTO | null>(null);
   const [pending, start] = useTransition();
+  const reqSeq = useRef(0);
 
-  const load = (p = preset) => {
+  const load = (p: ReportPreset, range?: { from?: string; to?: string }) => {
+    const seq = ++reqSeq.current;
     start(async () => {
       try {
         const data = await getSalesReportAction({
           preset: p,
-          from: from || undefined,
-          to: to || undefined,
+          from: range?.from ?? (from || undefined),
+          to: range?.to ?? (to || undefined),
         });
+        if (seq !== reqSeq.current) return;
         setReport(data);
       } catch {
-        toast.error("Failed to load report (check login/DB)");
+        if (seq === reqSeq.current) {
+          toast.error("Failed to load report (check login/DB)");
+        }
       }
     });
   };
 
   useEffect(() => {
     load("today");
-    getShopSettingsAction().then(setSettings).catch(() => null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -95,6 +98,7 @@ export function ReportsClient() {
       "END OF DAY Z-REPORT",
       ...(settings.trn?.trim() ? [`TRN: ${settings.trn.trim()}`] : []),
       `${formatDubai(new Date(report.range.start))} → ${formatDubai(new Date(report.range.end))}`,
+      "Returns by return date",
       "--------------------------------",
       `Gross Sales: ${report.kpis.grossSales}`,
       `Net Sales:   ${report.kpis.netSales}`,
@@ -123,7 +127,7 @@ export function ReportsClient() {
   const productRows = mode === "top" ? report?.products || [] : report?.slowMovers || [];
 
   return (
-    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
+    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1 pb-4">
       <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-start sm:items-center justify-between">
         <h1 className="text-lg sm:text-xl font-semibold">Sales Reports</h1>
         <div className="flex flex-wrap gap-2">
@@ -132,6 +136,7 @@ export function ReportsClient() {
               key={p.id}
               variant={preset === p.id ? "default" : "outline"}
               className="h-11"
+              disabled={pending}
               onClick={() => {
                 setPreset(p.id);
                 if (p.id !== "custom") load(p.id);
@@ -144,20 +149,29 @@ export function ReportsClient() {
       </div>
 
       {preset === "custom" && (
-        <div className="flex flex-wrap gap-2 items-end">
-          <div>
-            <div className="text-xs mb-1">From</div>
+        <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-end">
+          <div className="flex-1 min-w-[140px]">
+            <div className="text-xs mb-1 text-muted-foreground">From (Dubai)</div>
             <Input type="date" className="h-11" value={from} onChange={(e) => setFrom(e.target.value)} />
           </div>
-          <div>
-            <div className="text-xs mb-1">To</div>
+          <div className="flex-1 min-w-[140px]">
+            <div className="text-xs mb-1 text-muted-foreground">To (Dubai)</div>
             <Input type="date" className="h-11" value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
-          <Button className="h-11" onClick={() => load("custom")} disabled={pending}>
+          <Button
+            className="h-11"
+            onClick={() => load("custom", { from, to })}
+            disabled={pending}
+          >
             Apply
           </Button>
         </div>
       )}
+
+      <p className="text-xs text-muted-foreground">
+        Returns counted by return date (Asia/Dubai). Order sales by order date.
+        {pending ? " · Loading…" : ""}
+      </p>
 
       {report && (
         <>

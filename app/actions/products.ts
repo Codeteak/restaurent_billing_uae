@@ -37,29 +37,97 @@ function mapProduct(p: {
   };
 }
 
-export async function syncProductsAction(sinceIso?: string | null): Promise<{
+const SYNC_PAGE = 150;
+
+/**
+ * Chunked POS catalog sync (slim fields, no description).
+ * Pass `{ sinceIso, cursor }` — or legacy `sinceIso` string for first page only.
+ */
+export async function syncProductsAction(
+  sinceIsoOrOpts?:
+    | string
+    | null
+    | { sinceIso?: string | null; cursor?: string | null }
+): Promise<{
   products: PosProduct[];
   serverTime: string;
+  nextCursor: string | null;
 }> {
   await requireSession();
-  const since = sinceIso ? new Date(sinceIso) : null;
+  const opts =
+    sinceIsoOrOpts && typeof sinceIsoOrOpts === "object"
+      ? sinceIsoOrOpts
+      : { sinceIso: sinceIsoOrOpts ?? null, cursor: null as string | null };
+  const since = opts.sinceIso ? new Date(opts.sinceIso) : null;
+  const sinceOk = since && !Number.isNaN(since.getTime()) ? since : null;
+  const cursor = opts.cursor ?? null;
+
   const products = await prisma.product.findMany({
-    where: since && !Number.isNaN(since.getTime()) ? { updatedAt: { gt: since } } : undefined,
-    orderBy: { updatedAt: "asc" },
+    where: sinceOk ? { updatedAt: { gt: sinceOk } } : undefined,
+    orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+    take: SYNC_PAGE + 1,
+    ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+    select: {
+      id: true,
+      sku: true,
+      name: true,
+      nameAlt: true,
+      category: true,
+      price: true,
+      taxRate: true,
+      taxInclusive: true,
+      isActive: true,
+      updatedAt: true,
+    },
   });
+
+  const hasMore = products.length > SYNC_PAGE;
+  const page = hasMore ? products.slice(0, SYNC_PAGE) : products;
+
   return {
-    products: products.map(mapProduct),
+    products: page.map((p) =>
+      mapProduct({ ...p, description: null })
+    ),
     serverTime: new Date().toISOString(),
+    nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
   };
 }
 
-export async function listProductsAction(opts?: { includeInactive?: boolean }) {
+export async function listProductsAction(opts?: {
+  includeInactive?: boolean;
+  cursor?: string | null;
+  limit?: number;
+  q?: string;
+}) {
   await requireSession();
+  const limit = Math.min(opts?.limit ?? 50, 100);
+  const q = opts?.q?.trim();
+
   const products = await prisma.product.findMany({
-    where: opts?.includeInactive ? undefined : { isActive: true },
-    orderBy: [{ category: "asc" }, { name: "asc" }],
+    where: {
+      ...(opts?.includeInactive ? {} : { isActive: true }),
+      ...(q
+        ? {
+            OR: [
+              { sku: { contains: q, mode: "insensitive" } },
+              { name: { contains: q, mode: "insensitive" } },
+              { nameAlt: { contains: q, mode: "insensitive" } },
+              { category: { contains: q, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    },
+    orderBy: [{ category: "asc" }, { name: "asc" }, { id: "asc" }],
+    take: limit + 1,
+    ...(opts?.cursor ? { skip: 1, cursor: { id: opts.cursor } } : {}),
   });
-  return products.map(mapProduct);
+
+  const hasMore = products.length > limit;
+  const page = hasMore ? products.slice(0, limit) : products;
+  return {
+    products: page.map(mapProduct),
+    nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
+  };
 }
 
 export async function upsertProductAction(input: unknown) {

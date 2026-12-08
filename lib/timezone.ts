@@ -33,6 +33,27 @@ export function dubaiDayRange(from: Date, to: Date): { start: Date; end: Date } 
   return { start: startOfDubaiDay(from), end: endOfDubaiDay(to) };
 }
 
+/** Parse `YYYY-MM-DD` as a Dubai civil calendar day (not UTC midnight). */
+export function parseDubaiDateInput(ymd: string): Date {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return new Date();
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return new Date(Date.UTC(y, mo - 1, d, -4, 0, 0, 0));
+}
+
+/** Dubai calendar date as `YYYY-MM-DD` for date inputs. */
+export function dubaiYmd(date: Date = new Date()): string {
+  return formatInTimeZone(date, APP_TZ, "yyyy-MM-dd");
+}
+
+/** Previous Dubai calendar day (not wall-clock −24h). */
+export function addDubaiDays(date: Date, days: number): Date {
+  const start = startOfDubaiDay(date);
+  return new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
+}
+
 /** First calendar day of the current month in Asia/Dubai. */
 export function startOfDubaiMonth(date: Date = new Date()): Date {
   const y = Number(formatInTimeZone(date, APP_TZ, "yyyy"));

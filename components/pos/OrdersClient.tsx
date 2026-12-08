@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   getOrderAction,
@@ -8,12 +8,17 @@ import {
   processReturnAction,
   voidOrderAction,
 } from "@/app/actions/orders";
-import { getShopSettingsAction } from "@/app/actions/settings";
+import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
-import type { OrderDTO, ShopSettingsDTO } from "@/lib/types";
+import type { OrderDTO, OrderListDTO } from "@/lib/types";
 import { usePosStore } from "@/store/usePosStore";
 import { formatCurrency } from "@/lib/utils";
-import { formatDubai } from "@/lib/timezone";
+import {
+  addDubaiDays,
+  dubaiYmd,
+  formatDubai,
+  startOfDubaiMonth,
+} from "@/lib/timezone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -27,38 +32,143 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 
+type DatePreset = "today" | "yesterday" | "last7" | "month" | "custom";
+
+const DATE_PRESETS: { id: DatePreset; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
+  { id: "last7", label: "Last 7" },
+  { id: "month", label: "This month" },
+  { id: "custom", label: "Custom" },
+];
+
+function rangeForPreset(preset: DatePreset): { from: string; to: string } {
+  const today = dubaiYmd();
+  if (preset === "today") return { from: today, to: today };
+  if (preset === "yesterday") {
+    const y = dubaiYmd(addDubaiDays(new Date(), -1));
+    return { from: y, to: y };
+  }
+  if (preset === "last7") {
+    return { from: dubaiYmd(addDubaiDays(new Date(), -6)), to: today };
+  }
+  if (preset === "month") {
+    return { from: dubaiYmd(startOfDubaiMonth(new Date())), to: today };
+  }
+  return { from: today, to: today };
+}
+
 export function OrdersClient() {
   const router = useRouter();
   const loadForEdit = usePosStore((s) => s.loadForEdit);
-  const [orders, setOrders] = useState<OrderDTO[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const { settings } = useShopSettings();
+
+  const [orders, setOrders] = useState<OrderListDTO[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [preset, setPreset] = useState<DatePreset>("today");
+  const [from, setFrom] = useState(() => dubaiYmd());
+  const [to, setTo] = useState(() => dubaiYmd());
+  const [customFrom, setCustomFrom] = useState(() => dubaiYmd());
+  const [customTo, setCustomTo] = useState(() => dubaiYmd());
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [selected, setSelected] = useState<OrderDTO | null>(null);
-  const [settings, setSettings] = useState<ShopSettingsDTO | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [pending, start] = useTransition();
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  const load = (opts?: { reset?: boolean; cursor?: string | null }) => {
-    start(async () => {
-      const res = await listOrdersAction({
-        q: q || undefined,
-        cursor: opts?.reset ? null : opts?.cursor,
+  const reqSeq = useRef(0);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const nextCursorRef = useRef<string | null>(null);
+  const loadingMoreRef = useRef(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q.trim()), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  useEffect(() => {
+    nextCursorRef.current = nextCursor;
+  }, [nextCursor]);
+
+  const load = useCallback(
+    (opts?: { reset?: boolean; cursor?: string | null }) => {
+      const seq = ++reqSeq.current;
+      const reset = !!opts?.reset;
+      if (!reset && opts?.cursor) {
+        setLoadingMore(true);
+        loadingMoreRef.current = true;
+      }
+      start(async () => {
+        try {
+          const res = await listOrdersAction({
+            q: debouncedQ || undefined,
+            from,
+            to,
+            cursor: reset ? null : opts?.cursor,
+          });
+          if (seq !== reqSeq.current) return;
+          setOrders((prev) => (reset || !opts?.cursor ? res.orders : [...prev, ...res.orders]));
+          setNextCursor(res.nextCursor);
+          nextCursorRef.current = res.nextCursor;
+        } catch {
+          if (seq === reqSeq.current) toast.error("Failed to load orders");
+        } finally {
+          if (seq === reqSeq.current) {
+            setLoadingMore(false);
+            loadingMoreRef.current = false;
+          }
+        }
       });
-      setOrders((prev) => (opts?.reset || !opts?.cursor ? res.orders : [...prev, ...res.orders]));
-      setNextCursor(res.nextCursor);
-      setCursor(res.nextCursor);
-    });
-  };
+    },
+    [debouncedQ, from, to, start]
+  );
 
   useEffect(() => {
     load({ reset: true });
-    getShopSettingsAction().then(setSettings).catch(() => null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const hit = entries.some((e) => e.isIntersecting);
+        if (!hit) return;
+        const cursor = nextCursorRef.current;
+        if (!cursor || loadingMoreRef.current) return;
+        load({ cursor });
+      },
+      { root: null, rootMargin: "200px", threshold: 0 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [load]);
+
+  const applyPreset = (p: DatePreset) => {
+    setPreset(p);
+    if (p === "custom") return;
+    const r = rangeForPreset(p);
+    setFrom(r.from);
+    setTo(r.to);
+  };
+
+  const applyCustom = () => {
+    if (!customFrom || !customTo) {
+      toast.error("Pick from and to dates");
+      return;
+    }
+    if (customFrom > customTo) {
+      toast.error("From date must be on or before To");
+      return;
+    }
+    setPreset("custom");
+    setFrom(customFrom);
+    setTo(customTo);
+  };
 
   const openDetail = (id: string) => {
     start(async () => {
@@ -75,23 +185,107 @@ export function OrdersClient() {
   };
 
   return (
-    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1">
-      <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-center justify-between">
-        <h1 className="text-lg sm:text-xl font-semibold">Order History</h1>
-        <div className="flex gap-2 w-full sm:w-auto">
-          <Input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search order # / customer"
-            className="h-11 flex-1 sm:w-[240px]"
-          />
-          <Button className="h-11 shrink-0" onClick={() => load({ reset: true })}>
-            Search
-          </Button>
+    <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1 pb-4">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-center justify-between">
+          <h1 className="text-lg sm:text-xl font-semibold">Order History</h1>
+          <div className="flex gap-2 w-full sm:w-auto">
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search order # / customer"
+              className="h-11 flex-1 sm:w-[240px]"
+            />
+            {q && (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 shrink-0"
+                onClick={() => setQ("")}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
         </div>
+
+        <div className="flex flex-wrap gap-2">
+          {DATE_PRESETS.map((p) => (
+            <Button
+              key={p.id}
+              type="button"
+              variant={preset === p.id ? "default" : "outline"}
+              className="h-11"
+              onClick={() => applyPreset(p.id)}
+            >
+              {p.label}
+            </Button>
+          ))}
+        </div>
+
+        {preset === "custom" && (
+          <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-end">
+            <div className="flex-1 min-w-[140px]">
+              <div className="text-xs mb-1 text-muted-foreground">From (Dubai)</div>
+              <Input
+                type="date"
+                className="h-11"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
+            </div>
+            <div className="flex-1 min-w-[140px]">
+              <div className="text-xs mb-1 text-muted-foreground">To (Dubai)</div>
+              <Input
+                type="date"
+                className="h-11"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+              />
+            </div>
+            <Button type="button" className="h-11" onClick={applyCustom} disabled={pending}>
+              Apply
+            </Button>
+          </div>
+        )}
       </div>
 
-      <div className="rounded-xl border overflow-x-auto">
+      {/* Mobile cards */}
+      <div className="md:hidden space-y-2">
+        {orders.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => openDetail(o.id)}
+            className="w-full text-left rounded-xl border p-3 hover:bg-emerald-50/40 active:scale-[0.99] transition"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-medium truncate">{o.orderNumber}</div>
+                <div className="text-xs text-muted-foreground">Token #{o.tokenNumber}</div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="font-semibold">{formatCurrency(Number(o.grandTotal))}</div>
+                <Badge variant="outline" className="mt-1">
+                  {o.status}
+                </Badge>
+              </div>
+            </div>
+            <div className="mt-2 flex justify-between text-xs text-muted-foreground gap-2">
+              <span className="truncate">
+                {o.customerName || o.customerPhone || "—"} · {o.paymentMethod}
+              </span>
+              <span className="whitespace-nowrap">{formatDubai(new Date(o.createdAt))}</span>
+            </div>
+          </button>
+        ))}
+        {!pending && orders.length === 0 && (
+          <p className="text-center text-muted-foreground py-10 text-sm">No orders in this range</p>
+        )}
+      </div>
+
+      {/* Desktop table */}
+      <div className="hidden md:block rounded-xl border overflow-x-auto">
         <table className="w-full text-sm min-w-[640px]">
           <thead className="bg-muted/50 text-left">
             <tr>
@@ -126,15 +320,26 @@ export function OrdersClient() {
                 <td className="p-3 whitespace-nowrap">{formatDubai(new Date(o.createdAt))}</td>
               </tr>
             ))}
+            {!pending && orders.length === 0 && (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                  No orders in this range
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
-      {nextCursor && (
-        <Button variant="outline" className="h-11" disabled={pending} onClick={() => load({ cursor })}>
-          Load more
-        </Button>
-      )}
+      <div ref={sentinelRef} className="h-8 flex items-center justify-center text-xs text-muted-foreground">
+        {loadingMore || (pending && orders.length > 0)
+          ? "Loading…"
+          : nextCursor
+            ? "Scroll for more"
+            : orders.length
+              ? "End of list"
+              : null}
+      </div>
 
       <Dialog open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
         <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain">

@@ -4,6 +4,8 @@ import type { PosProduct } from "@/lib/types";
 import { posDb } from "@/lib/db";
 import { syncProductsAction } from "@/app/actions/products";
 
+const SYNC_THROTTLE_MS = 60_000;
+
 let memoryProducts: PosProduct[] = [];
 const byId = new Map<string, PosProduct>();
 const listeners = new Set<() => void>();
@@ -40,27 +42,58 @@ export async function hydrateCatalogFromDexie() {
   rebuildMemory(all);
 }
 
-export async function syncCatalogFromServer(): Promise<{ count: number }> {
+/**
+ * Chunked incremental sync. Skips network if last sync &lt; 60s (Dexie already hydrated).
+ */
+export async function syncCatalogFromServer(opts?: {
+  force?: boolean;
+}): Promise<{ count: number; skipped?: boolean }> {
   if (!posDb) return { count: 0 };
+
   const meta = await posDb.syncMeta.get("catalog");
   const since = meta?.catalogLastSync ?? null;
-  const { products, serverTime } = await syncProductsAction(since);
 
+  if (!opts?.force && since) {
+    const age = Date.now() - new Date(since).getTime();
+    if (Number.isFinite(age) && age >= 0 && age < SYNC_THROTTLE_MS) {
+      return { count: 0, skipped: true };
+    }
+  }
+
+  let cursor: string | null = null;
+  let total = 0;
+  let serverTime = new Date().toISOString();
+  let isFirstPage = true;
+
+  // Full replace only when cold (no since) — clear once before first page
   if (!since) {
-    // full replace on first sync
     await posDb.products.clear();
   }
 
-  if (products.length) {
-    await posDb.products.bulkPut(products);
+  for (;;) {
+    const page = await syncProductsAction({
+      sinceIso: since,
+      cursor,
+    });
+    serverTime = page.serverTime;
+
+    if (page.products.length) {
+      await posDb.products.bulkPut(page.products);
+      total += page.products.length;
+    }
+
+    if (!page.nextCursor) break;
+    cursor = page.nextCursor;
+    isFirstPage = false;
+    void isFirstPage;
   }
 
   await posDb.syncMeta.put({ id: "catalog", catalogLastSync: serverTime });
   await hydrateCatalogFromDexie();
-  return { count: products.length };
+  return { count: total };
 }
 
-/** After admin create/update/bulk — push products into Dexie + memory immediately (no stale POS prices). */
+/** After admin create/update/bulk — push products into Dexie + memory immediately. */
 export async function applyProductsToLocalCache(products: PosProduct[]): Promise<void> {
   if (!posDb || !products.length) {
     if (products.length) {
@@ -78,7 +111,7 @@ export async function applyProductsToLocalCache(products: PosProduct[]): Promise
 export async function forceFullCatalogSync(): Promise<{ count: number }> {
   if (!posDb) return { count: 0 };
   await posDb.syncMeta.put({ id: "catalog", catalogLastSync: null });
-  return syncCatalogFromServer();
+  return syncCatalogFromServer({ force: true });
 }
 
 export function searchMemoryProducts(query: string, category?: string | null) {
