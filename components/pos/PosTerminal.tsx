@@ -36,8 +36,10 @@ export function PosTerminal() {
   const [pending, start] = useTransition();
 
   const store = usePosStore();
-  const totals = store.getTotals();
+  const chargeTaxRate = settings?.defaultTaxRate ?? 5;
+  const totals = store.getTotals(chargeTaxRate);
   const canCheckout = store.canCheckout();
+  const extraLabel = store.extraChargeLabel.trim() || "Extra charge";
   const checkoutBlockReason = store.getCheckoutBlockReason();
   const checkoutHint = store.getCheckoutHint();
   const customerLive = validateCustomerCheckout({
@@ -223,6 +225,44 @@ export function PosTerminal() {
           onChange={(e) => store.setKitchenNotes(e.target.value)}
           rows={2}
         />
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground">Packaging (incl. VAT)</label>
+            <Input
+              type="number"
+              min={0}
+              max={500}
+              step="0.01"
+              inputMode="decimal"
+              className="h-11"
+              placeholder="0.00"
+              value={store.packagingChargeAed || ""}
+              onChange={(e) => store.setPackagingChargeAed(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground">Extra (incl. VAT)</label>
+            <Input
+              type="number"
+              min={0}
+              max={500}
+              step="0.01"
+              inputMode="decimal"
+              className="h-11"
+              placeholder="0.00"
+              value={store.extraChargeAed || ""}
+              onChange={(e) => store.setExtraChargeAed(Number(e.target.value) || 0)}
+            />
+          </div>
+        </div>
+        {store.extraChargeAed > 0 && (
+          <Input
+            className="h-11"
+            placeholder="Extra label (e.g. Delivery)"
+            value={store.extraChargeLabel}
+            onChange={(e) => store.setExtraChargeLabel(e.target.value)}
+          />
+        )}
       </div>
 
       <div className="flex-1 overflow-auto p-3 space-y-2">
@@ -275,6 +315,18 @@ export function PosTerminal() {
       </div>
 
       <div className="border-t p-3 space-y-2 bg-muted/30">
+        {totals.packagingGross > 0 && (
+          <div className="flex justify-between text-sm">
+            <span>Packaging</span>
+            <span>{formatCurrency(totals.packagingGross)}</span>
+          </div>
+        )}
+        {totals.extraGross > 0 && (
+          <div className="flex justify-between text-sm">
+            <span>{extraLabel}</span>
+            <span>{formatCurrency(totals.extraGross)}</span>
+          </div>
+        )}
         <div className="flex justify-between text-sm">
           <span>Subtotal (Excl. VAT)</span>
           <span>{formatCurrency(totals.subtotalExclTax)}</span>

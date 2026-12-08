@@ -62,6 +62,11 @@ export async function getSalesReportAction(input: {
   let returnsTotal = 0;
   let returnsVat = 0;
   let returnsCount = 0;
+  let packagingGross = 0;
+  let packagingVat = 0;
+  let extraChargeGross = 0;
+  let extraChargeVat = 0;
+  let itemGrossSales = 0;
 
   const productMap = new Map<
     string,
@@ -85,6 +90,10 @@ export async function getSalesReportAction(input: {
     const v = decimalToNumber(order.totalTax);
     grossSales += g;
     totalVat += v;
+    packagingGross += decimalToNumber(order.packagingGross);
+    packagingVat += decimalToNumber(order.packagingTax);
+    extraChargeGross += decimalToNumber(order.extraChargeGross);
+    extraChargeVat += decimalToNumber(order.extraChargeTax);
 
     if (order.paymentMethod === "CARD") {
       cardGross += g;
@@ -112,6 +121,7 @@ export async function getSalesReportAction(input: {
       cur.gross += decimalToNumber(item.lineTotal);
       cur.vat += decimalToNumber(item.lineTax);
       cur.net += decimalToNumber(item.lineBaseExclTax);
+      itemGrossSales += decimalToNumber(item.lineTotal);
       productMap.set(key, cur);
     }
 
@@ -121,6 +131,10 @@ export async function getSalesReportAction(input: {
       const retVatAbs = Math.abs(decimalToNumber(ret.totalTax));
       returnsTotal += retAbs;
       returnsVat += retVatAbs;
+      packagingGross += decimalToNumber(ret.packagingGross); // negative refund
+      packagingVat += decimalToNumber(ret.packagingTax);
+      extraChargeGross += decimalToNumber(ret.extraChargeGross);
+      extraChargeVat += decimalToNumber(ret.extraChargeTax);
       if (order.paymentMethod === "CARD") {
         cardReturns += retAbs;
         cardReturnsVat += retVatAbs;
@@ -135,6 +149,7 @@ export async function getSalesReportAction(input: {
           cur.gross += decimalToNumber(ri.lineTotal);
           cur.vat += decimalToNumber(ri.lineTax);
           cur.net += decimalToNumber(ri.lineBaseExclTax);
+          itemGrossSales += decimalToNumber(ri.lineTotal); // negative
         }
       }
     }
@@ -148,10 +163,11 @@ export async function getSalesReportAction(input: {
   const cardNet = cardGross - cardReturns;
   const cashNet = cashGross - cashReturns;
 
+  const itemGrossDenom = Math.max(0, itemGrossSales);
   const productRows = Array.from(productMap.values())
     .map((p) => ({
       ...p,
-      sharePct: grossSales > 0 ? (Math.max(0, p.gross) / grossSales) * 100 : 0,
+      sharePct: itemGrossDenom > 0 ? (Math.max(0, p.gross) / itemGrossDenom) * 100 : 0,
     }))
     .sort((a, b) => b.units - a.units);
 
@@ -184,6 +200,10 @@ export async function getSalesReportAction(input: {
       aov: aov.toFixed(2),
       returnsTotal: returnsTotal.toFixed(2),
       returnsCount,
+      packagingGross: packagingGross.toFixed(2),
+      packagingVat: packagingVat.toFixed(2),
+      extraChargeGross: extraChargeGross.toFixed(2),
+      extraChargeVat: extraChargeVat.toFixed(2),
     },
     payments: {
       card: {

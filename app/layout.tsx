@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Yaadro Kitchen POS | UAE",
-  description: "Restaurant Point of Sale for UAE — AED billing, VAT invoices, KOT & daily reports",
+  title: "Yaadro POS | UAE",
+  description: "Yaadro restaurant POS for the UAE — AED billing, VAT invoices, KOT & daily reports",
   applicationName: "Yaadro POS",
   authors: [{ name: "Codeteak", url: "https://codeteak.com" }],
   icons: {

@@ -7,7 +7,16 @@ export interface PrintJob {
   order?: OrderDTO;
   settings: ShopSettingsDTO;
   kotDiffs?: KotLineDiff[];
-  returnTotals?: { subtotalExclTax: string; totalTax: string; grandTotal: string; reason?: string };
+  returnTotals?: {
+    subtotalExclTax: string;
+    totalTax: string;
+    grandTotal: string;
+    reason?: string;
+    packagingGross?: string;
+    extraChargeGross?: string;
+    extraChargeLabel?: string | null;
+    fullReturn?: boolean;
+  };
   zReportText?: string;
 }
 

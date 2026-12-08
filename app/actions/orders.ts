@@ -10,7 +10,13 @@ import {
   validateCustomerCheckout,
 } from "@/lib/validation";
 import { sanitizeMultiline, sanitizeText } from "@/lib/sanitize";
-import { calcLineTax, fromFils, proportionalReturnFromSnapshot, sumOrderTax } from "@/lib/tax/vat";
+import {
+  calcLineTax,
+  fromFils,
+  proportionalReturnFromSnapshot,
+  sumOrderTaxWithCharges,
+  totalsReconcile,
+} from "@/lib/tax/vat";
 import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
 import { dubaiDateKey } from "@/lib/timezone";
 import { rateLimit } from "@/lib/auth/rate-limit";
@@ -42,6 +48,13 @@ function mapOrder(
     customerName: string | null;
     customerPhone: string | null;
     kitchenNotes: string | null;
+    packagingGross: Prisma.Decimal;
+    packagingBaseExclTax: Prisma.Decimal;
+    packagingTax: Prisma.Decimal;
+    extraChargeGross: Prisma.Decimal;
+    extraChargeLabel: string | null;
+    extraChargeBaseExclTax: Prisma.Decimal;
+    extraChargeTax: Prisma.Decimal;
     subtotalExclTax: Prisma.Decimal;
     totalTax: Prisma.Decimal;
     grandTotal: Prisma.Decimal;
@@ -61,6 +74,13 @@ function mapOrder(
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     kitchenNotes: order.kitchenNotes,
+    packagingGross: decimalToString(order.packagingGross),
+    packagingBaseExclTax: decimalToString(order.packagingBaseExclTax),
+    packagingTax: decimalToString(order.packagingTax),
+    extraChargeGross: decimalToString(order.extraChargeGross),
+    extraChargeLabel: order.extraChargeLabel,
+    extraChargeBaseExclTax: decimalToString(order.extraChargeBaseExclTax),
+    extraChargeTax: decimalToString(order.extraChargeTax),
     subtotalExclTax: decimalToString(order.subtotalExclTax),
     totalTax: decimalToString(order.totalTax),
     grandTotal: decimalToString(order.grandTotal),
@@ -89,7 +109,13 @@ function mapOrder(
   };
 }
 
-function buildLineRows(
+function normalizeExtraLabel(label: string | null | undefined, extraGross: number): string | null {
+  if (extraGross <= 0) return null;
+  const cleaned = sanitizeText(label || "", 60).trim();
+  return cleaned || "Extra charge";
+}
+
+function buildOrderTotals(
   items: Array<{
     productId: string;
     sku: string;
@@ -99,7 +125,13 @@ function buildLineRows(
     taxRate: number;
     taxInclusive: boolean;
     qty: number;
-  }>
+  }>,
+  charges: {
+    packagingChargeAed: number;
+    extraChargeAed: number;
+    extraChargeLabel?: string | null;
+    chargeTaxRate: number;
+  }
 ) {
   const taxLines = items.map((item) =>
     calcLineTax({
@@ -109,7 +141,16 @@ function buildLineRows(
       taxInclusive: item.taxInclusive,
     })
   );
-  const totals = sumOrderTax(taxLines);
+  const packagingChargeAed = Math.max(0, Number(charges.packagingChargeAed) || 0);
+  const extraChargeAed = Math.max(0, Number(charges.extraChargeAed) || 0);
+  const totals = sumOrderTaxWithCharges(taxLines, {
+    packagingGrossAed: packagingChargeAed,
+    extraChargeGrossAed: extraChargeAed,
+    taxRate: charges.chargeTaxRate,
+  });
+  if (!totalsReconcile(totals)) {
+    throw new Error("Order totals do not reconcile (subtotal + tax ≠ grand)");
+  }
   const rows = items.map((item, idx) => {
     const t = taxLines[idx];
     return {
@@ -128,10 +169,22 @@ function buildLineRows(
   });
   return {
     rows,
+    packagingGross: filsToDecimal(totals.packaging.grossFils),
+    packagingBaseExclTax: filsToDecimal(totals.packaging.baseFils),
+    packagingTax: filsToDecimal(totals.packaging.taxFils),
+    extraChargeGross: filsToDecimal(totals.extra.grossFils),
+    extraChargeLabel: normalizeExtraLabel(charges.extraChargeLabel, extraChargeAed),
+    extraChargeBaseExclTax: filsToDecimal(totals.extra.baseFils),
+    extraChargeTax: filsToDecimal(totals.extra.taxFils),
     subtotalExclTax: filsToDecimal(totals.subtotalExclTaxFils),
     totalTax: filsToDecimal(totals.totalTaxFils),
     grandTotal: filsToDecimal(totals.grandTotalFils),
   };
+}
+
+async function loadChargeTaxRate(): Promise<number> {
+  const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
+  return settings ? decimalToNumber(settings.defaultTaxRate) : 5;
 }
 
 /** Enforce catalog price/tax for active products — prevents client price tampering. */
@@ -271,7 +324,13 @@ export async function createOrderAction(input: unknown) {
   const authorized = await authorizeCartItems(parsed.data.items);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const built = buildLineRows(authorized.items);
+  const chargeTaxRate = await loadChargeTaxRate();
+  const built = buildOrderTotals(authorized.items, {
+    packagingChargeAed: parsed.data.packagingChargeAed,
+    extraChargeAed: parsed.data.extraChargeAed,
+    extraChargeLabel: parsed.data.extraChargeLabel,
+    chargeTaxRate,
+  });
   const dateKey = dubaiDateKey();
 
   const order = await prisma.$transaction(async (tx) => {
@@ -293,6 +352,13 @@ export async function createOrderAction(input: unknown) {
         kitchenNotes: parsed.data.kitchenNotes
           ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
           : null,
+        packagingGross: built.packagingGross,
+        packagingBaseExclTax: built.packagingBaseExclTax,
+        packagingTax: built.packagingTax,
+        extraChargeGross: built.extraChargeGross,
+        extraChargeLabel: built.extraChargeLabel,
+        extraChargeBaseExclTax: built.extraChargeBaseExclTax,
+        extraChargeTax: built.extraChargeTax,
         subtotalExclTax: built.subtotalExclTax,
         totalTax: built.totalTax,
         grandTotal: built.grandTotal,
@@ -356,7 +422,13 @@ export async function editOrderAction(input: unknown) {
   const authorized = await authorizeCartItems(parsed.data.items);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const built = buildLineRows(authorized.items);
+  const chargeTaxRate = await loadChargeTaxRate();
+  const built = buildOrderTotals(authorized.items, {
+    packagingChargeAed: parsed.data.packagingChargeAed,
+    extraChargeAed: parsed.data.extraChargeAed,
+    extraChargeLabel: parsed.data.extraChargeLabel,
+    chargeTaxRate,
+  });
   const diffs = computeKotDiffs(
     existing.items.map((i) => ({
       sku: i.sku,
@@ -379,6 +451,13 @@ export async function editOrderAction(input: unknown) {
         kitchenNotes: parsed.data.kitchenNotes
           ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
           : null,
+        packagingGross: built.packagingGross,
+        packagingBaseExclTax: built.packagingBaseExclTax,
+        packagingTax: built.packagingTax,
+        extraChargeGross: built.extraChargeGross,
+        extraChargeLabel: built.extraChargeLabel,
+        extraChargeBaseExclTax: built.extraChargeBaseExclTax,
+        extraChargeTax: built.extraChargeTax,
         subtotalExclTax: built.subtotalExclTax,
         totalTax: built.totalTax,
         grandTotal: built.grandTotal,
@@ -517,9 +596,9 @@ export async function processReturnAction(input: unknown) {
     });
   }
 
-  const subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
-  const totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
-  const grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
+  let subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
+  let totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
+  let grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
 
   // Cumulative full return: every line's prior + this request covers sold qty
   const fullReturn = order.items.every((oi) => {
@@ -529,6 +608,31 @@ export async function processReturnAction(input: unknown) {
     return prior + thisQty >= oi.qty;
   });
 
+  // Full return also refunds packaging + extra (negative amounts on Return)
+  const chargeRefund = fullReturn
+    ? {
+        packagingGross: -decimalToNumber(order.packagingGross),
+        packagingBaseExclTax: -decimalToNumber(order.packagingBaseExclTax),
+        packagingTax: -decimalToNumber(order.packagingTax),
+        extraChargeGross: -decimalToNumber(order.extraChargeGross),
+        extraChargeBaseExclTax: -decimalToNumber(order.extraChargeBaseExclTax),
+        extraChargeTax: -decimalToNumber(order.extraChargeTax),
+      }
+    : {
+        packagingGross: 0,
+        packagingBaseExclTax: 0,
+        packagingTax: 0,
+        extraChargeGross: 0,
+        extraChargeBaseExclTax: 0,
+        extraChargeTax: 0,
+      };
+
+  if (fullReturn) {
+    subtotalExclTax += chargeRefund.packagingBaseExclTax + chargeRefund.extraChargeBaseExclTax;
+    totalTax += chargeRefund.packagingTax + chargeRefund.extraChargeTax;
+    grandTotal += chargeRefund.packagingGross + chargeRefund.extraChargeGross;
+  }
+
   const reason = sanitizeMultiline(parsed.data.returnReason, 500);
 
   const result = await prisma.$transaction(async (tx) => {
@@ -536,6 +640,12 @@ export async function processReturnAction(input: unknown) {
       data: {
         orderId: order.id,
         returnReason: reason,
+        packagingGross: chargeRefund.packagingGross,
+        packagingBaseExclTax: chargeRefund.packagingBaseExclTax,
+        packagingTax: chargeRefund.packagingTax,
+        extraChargeGross: chargeRefund.extraChargeGross,
+        extraChargeBaseExclTax: chargeRefund.extraChargeBaseExclTax,
+        extraChargeTax: chargeRefund.extraChargeTax,
         subtotalExclTax,
         totalTax,
         grandTotal,
@@ -578,6 +688,10 @@ export async function processReturnAction(input: unknown) {
       subtotalExclTax: Number(subtotalExclTax).toFixed(2),
       totalTax: Number(totalTax).toFixed(2),
       grandTotal: Number(grandTotal).toFixed(2),
+      packagingGross: Number(chargeRefund.packagingGross).toFixed(2),
+      extraChargeGross: Number(chargeRefund.extraChargeGross).toFixed(2),
+      extraChargeLabel: order.extraChargeLabel,
+      fullReturn,
     },
     print: { customer: false, kot: false, returnReceipt: false },
   };

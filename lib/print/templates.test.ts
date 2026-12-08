@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { columns, renderCustomerReceipt } from "./templates";
+import {
+  columns,
+  renderCustomerReceipt,
+  renderKot,
+  renderReturnReceipt,
+} from "./templates";
 import type { OrderDTO, ShopSettingsDTO } from "@/lib/types";
 
 const settings58: ShopSettingsDTO = {
@@ -24,9 +29,16 @@ const order: OrderDTO = {
   customerName: "Customer With A Very Long Name That Could Overflow",
   customerPhone: "+971501234567",
   kitchenNotes: null,
-  subtotalExclTax: "100.00",
-  totalTax: "5.00",
-  grandTotal: "105.00",
+  packagingGross: "2.10",
+  packagingBaseExclTax: "2.00",
+  packagingTax: "0.10",
+  extraChargeGross: "5.25",
+  extraChargeLabel: "Delivery",
+  extraChargeBaseExclTax: "5.00",
+  extraChargeTax: "0.25",
+  subtotalExclTax: "107.00",
+  totalTax: "5.35",
+  grandTotal: "112.35",
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   items: [
@@ -56,6 +68,59 @@ describe("receipt layout", () => {
 
   it("58mm customer receipt lines stay within 32 chars", () => {
     const text = renderCustomerReceipt(order, settings58);
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      expect(line.length).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it("customer receipt prints Packaging and Delivery charges", () => {
+    const text = renderCustomerReceipt(order, settings58);
+    expect(text).toContain("Packaging");
+    expect(text).toContain("2.10");
+    expect(text).toContain("Delivery");
+    expect(text).toContain("5.25");
+  });
+
+  it("customer receipt omits zero charges", () => {
+    const text = renderCustomerReceipt(
+      {
+        ...order,
+        packagingGross: "0.00",
+        packagingTax: "0.00",
+        packagingBaseExclTax: "0.00",
+        extraChargeGross: "0.00",
+        extraChargeTax: "0.00",
+        extraChargeBaseExclTax: "0.00",
+        extraChargeLabel: null,
+      },
+      settings58
+    );
+    expect(text).not.toContain("Packaging");
+    expect(text).not.toContain("Delivery");
+  });
+
+  it("KOT omits packaging and extra charges", () => {
+    const text = renderKot(order, settings58, false);
+    expect(text).toContain("Chicken Shawarma");
+    expect(text).not.toContain("Packaging");
+    expect(text).not.toContain("Delivery");
+  });
+
+  it("return receipt shows refunded packaging and extra", () => {
+    const text = renderReturnReceipt(order, settings58, {
+      subtotalExclTax: "-107.00",
+      totalTax: "-5.35",
+      grandTotal: "-112.35",
+      packagingGross: "-2.10",
+      extraChargeGross: "-5.25",
+      extraChargeLabel: "Delivery",
+      reason: "Customer cancelled",
+    });
+    expect(text).toContain("Packaging");
+    expect(text).toContain("Delivery");
+    expect(text).toContain("-2.10");
+    expect(text).toContain("-5.25");
     for (const line of text.split("\n")) {
       if (!line) continue;
       expect(line.length).toBeLessThanOrEqual(32);

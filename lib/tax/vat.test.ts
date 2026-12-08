@@ -4,7 +4,9 @@ import {
   fromFils,
   previewUnitPrice,
   proportionalReturnFromSnapshot,
+  splitInclusiveChargeFils,
   sumOrderTax,
+  sumOrderTaxWithCharges,
   toFils,
   totalsReconcile,
   vatFromInclusiveGrossFils,
@@ -81,5 +83,25 @@ describe("UAE FTA fils VAT (VATP006-style)", () => {
     expect(ret.baseFils).toBe(10000);
     expect(ret.taxFils).toBe(500);
     expect(ret.totalFils).toBe(10500);
+  });
+
+  it("inclusive packaging 2.10 @ 5% → net 2.00 VAT 0.10", () => {
+    const split = splitInclusiveChargeFils(2.1, 5);
+    expect(fromFils(split.baseFils)).toBe(2);
+    expect(fromFils(split.taxFils)).toBe(0.1);
+    expect(fromFils(split.grossFils)).toBe(2.1);
+  });
+
+  it("items + packaging + extra reconcile", () => {
+    const lines = [calcLineTax({ unitPriceAed: 42, qty: 1, taxRate: 5, taxInclusive: true })];
+    const totals = sumOrderTaxWithCharges(lines, {
+      packagingGrossAed: 2.1,
+      extraChargeGrossAed: 5.25,
+      taxRate: 5,
+    });
+    expect(totalsReconcile(totals)).toBe(true);
+    expect(fromFils(totals.packaging.taxFils)).toBe(0.1);
+    expect(fromFils(totals.extra.baseFils)).toBe(5);
+    expect(fromFils(totals.grandTotalFils)).toBe(49.35);
   });
 });

@@ -55,6 +55,15 @@ export function ReportsClient() {
   const exportCsv = () => {
     if (!report) return;
     const rows = [
+      ["Metric", "Value"],
+      ["Gross Sales", report.kpis.grossSales],
+      ["Net Sales", report.kpis.netSales],
+      ["VAT", report.kpis.totalVat],
+      ["Packaging Gross", report.kpis.packagingGross],
+      ["Packaging VAT", report.kpis.packagingVat],
+      ["Extra Gross", report.kpis.extraChargeGross],
+      ["Extra VAT", report.kpis.extraChargeVat],
+      [],
       ["SKU", "Name", "Name AR", "Category", "Units", "Gross", "VAT", "Net", "Share %"],
       ...report.products.map((p) => [
         p.sku,
@@ -93,6 +102,8 @@ export function ReportsClient() {
       `Orders:      ${report.kpis.orderCount}`,
       `AOV:         ${report.kpis.aov}`,
       `Returns:     ${report.kpis.returnsTotal} (${report.kpis.returnsCount})`,
+      `Packaging:   ${report.kpis.packagingGross} (VAT ${report.kpis.packagingVat})`,
+      `Extra:       ${report.kpis.extraChargeGross} (VAT ${report.kpis.extraChargeVat})`,
       "--------------------------------",
       `CARD  ${report.payments.card.count}  ${report.payments.card.total}`,
       `CASH  ${report.payments.cash.count}  ${report.payments.cash.total}`,
@@ -150,7 +161,7 @@ export function ReportsClient() {
 
       {report && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {[
               ["Gross Sales", report.kpis.grossSales],
               ["Net Sales", report.kpis.netSales],
@@ -158,6 +169,8 @@ export function ReportsClient() {
               ["Orders", String(report.kpis.orderCount)],
               ["Avg Order", report.kpis.aov],
               ["Returns", report.kpis.returnsTotal],
+              ["Packaging", report.kpis.packagingGross],
+              ["Extra charges", report.kpis.extraChargeGross],
             ].map(([label, value]) => (
               <Card key={label}>
                 <CardHeader className="pb-2">

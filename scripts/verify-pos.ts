@@ -3,9 +3,19 @@
  * print widths, and report reconciliation helpers.
  * Run: npx tsx scripts/verify-pos.ts
  */
-import { calcLineTax, fromFils, sumOrderTax, toFils } from "../lib/tax/vat";
+import {
+  calcLineTax,
+  fromFils,
+  splitInclusiveChargeFils,
+  sumOrderTax,
+  sumOrderTaxWithCharges,
+  toFils,
+  totalsReconcile,
+} from "../lib/tax/vat";
 import {
   CUSTOMER_HELPER,
+  createOrderSchema,
+  editOrderSchema,
   getCheckoutBlockReason,
   validateCustomerCheckout,
 } from "../lib/validation";
@@ -50,6 +60,47 @@ console.log("\n=== 1. UAE VAT fils math ===");
     totals.subtotalExclTaxFils + totals.totalTaxFils === totals.grandTotalFils
   );
   check("odd decimal grand = unit*qty fils", totals.grandTotalFils === toFils(12.33) * 3);
+
+  const pack = splitInclusiveChargeFils(2.1, 5);
+  check("packaging 2.10 → vat 0.10", fromFils(pack.taxFils) === 0.1 && fromFils(pack.baseFils) === 2);
+
+  const withFees = sumOrderTaxWithCharges([odd], {
+    packagingGrossAed: 2.1,
+    extraChargeGrossAed: 5.25,
+    taxRate: 5,
+  });
+  check("items+packaging+extra reconcile", totalsReconcile(withFees));
+  check(
+    "fees increase grand by packaging+extra",
+    withFees.grandTotalFils === totals.grandTotalFils + toFils(2.1) + toFils(5.25)
+  );
+
+  const cartLine = {
+    productId: "p1",
+    sku: "SKU-1",
+    name: "Item",
+    unitPrice: 10,
+    taxRate: 5,
+    taxInclusive: true,
+    qty: 1,
+  };
+  const createOk = createOrderSchema.safeParse({
+    paymentMethod: "CARD",
+    packagingChargeAed: 1.05,
+    extraChargeAed: 2.1,
+    extraChargeLabel: "Bag",
+    items: [cartLine],
+  });
+  check("create schema keeps charges", createOk.success === true);
+  const editOk = editOrderSchema.safeParse({
+    orderId: "ord1",
+    paymentMethod: "CASH",
+    packagingChargeAed: 1.05,
+    extraChargeAed: 0,
+    extraChargeLabel: null,
+    items: [cartLine],
+  });
+  check("edit schema preserves packaging field", editOk.success === true && editOk.data?.packagingChargeAed === 1.05);
 }
 
 console.log("\n=== 2. Customer gate ===");

@@ -83,6 +83,15 @@ export interface OrderDTO {
   customerName?: string | null;
   customerPhone?: string | null;
   kitchenNotes?: string | null;
+  /** VAT-inclusive packaging fee */
+  packagingGross: string;
+  packagingBaseExclTax: string;
+  packagingTax: string;
+  /** VAT-inclusive extra fee */
+  extraChargeGross: string;
+  extraChargeLabel?: string | null;
+  extraChargeBaseExclTax: string;
+  extraChargeTax: string;
   subtotalExclTax: string;
   totalTax: string;
   grandTotal: string;

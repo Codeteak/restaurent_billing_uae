@@ -323,11 +323,17 @@ export const cartLineSchema = z.object({
   qty: z.number().int().positive().max(999),
 });
 
+const optionalChargeAed = z.coerce.number().min(0).max(500).default(0);
+const optionalChargeLabel = z.string().max(60).optional().nullable();
+
 export const createOrderSchema = z.object({
   customerName: z.string().max(120).optional().nullable(),
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
   paymentMethod: z.enum(["CARD", "CASH"]).default("CARD"),
+  packagingChargeAed: optionalChargeAed,
+  extraChargeAed: optionalChargeAed,
+  extraChargeLabel: optionalChargeLabel,
   items: z.array(cartLineSchema).min(1),
 });
 
@@ -337,6 +343,9 @@ export const editOrderSchema = z.object({
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
   paymentMethod: z.enum(["CARD", "CASH"]),
+  packagingChargeAed: optionalChargeAed,
+  extraChargeAed: optionalChargeAed,
+  extraChargeLabel: optionalChargeLabel,
   items: z.array(cartLineSchema).min(1),
 });
 

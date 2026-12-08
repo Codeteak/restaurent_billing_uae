@@ -175,6 +175,18 @@ export function OrdersClient() {
                     </div>
                   ))}
                 </div>
+                {Number(selected.packagingGross) > 0 && (
+                  <div className="flex justify-between">
+                    <span>Packaging</span>
+                    <span>{formatCurrency(Number(selected.packagingGross))}</span>
+                  </div>
+                )}
+                {Number(selected.extraChargeGross) > 0 && (
+                  <div className="flex justify-between">
+                    <span>{selected.extraChargeLabel || "Extra charge"}</span>
+                    <span>{formatCurrency(Number(selected.extraChargeGross))}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>Subtotal excl. VAT</span>
                   <span>{formatCurrency(Number(selected.subtotalExclTax))}</span>
@@ -215,6 +227,9 @@ export function OrdersClient() {
                       customerPhone: selected.customerPhone,
                       kitchenNotes: selected.kitchenNotes,
                       paymentMethod: selected.paymentMethod,
+                      packagingChargeAed: Number(selected.packagingGross) || 0,
+                      extraChargeAed: Number(selected.extraChargeGross) || 0,
+                      extraChargeLabel: selected.extraChargeLabel,
                       lines: selected.items.map((i) => ({
                         key: i.id,
                         productId: i.productId || i.sku,
@@ -296,6 +311,10 @@ export function OrdersClient() {
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
+            <p className="text-xs text-muted-foreground">
+              Full return of all remaining items also refunds packaging and extra charges.
+              Partial returns keep fees on the original bill.
+            </p>
           </div>
           <DialogFooter>
             <Button

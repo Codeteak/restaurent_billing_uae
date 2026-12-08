@@ -106,6 +106,14 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
     );
   }
 
+  if (Number(order.packagingGross) > 0) {
+    lines.push(columns(w, "Packaging", money(order.packagingGross)));
+  }
+  if (Number(order.extraChargeGross) > 0) {
+    const label = (order.extraChargeLabel || "Extra charge").trim() || "Extra charge";
+    lines.push(columns(w, clip(label, Math.max(8, w - 10)), money(order.extraChargeGross)));
+  }
+
   lines.push(divider(w));
   lines.push(
     columns(w, narrow ? "Subtotal excl." : "Subtotal (Excl VAT)", money(order.subtotalExclTax))
@@ -173,7 +181,15 @@ export function renderKot(
 export function renderReturnReceipt(
   order: OrderDTO,
   settings: ShopSettingsDTO,
-  totals: { subtotalExclTax: string; totalTax: string; grandTotal: string; reason?: string }
+  totals: {
+    subtotalExclTax: string;
+    totalTax: string;
+    grandTotal: string;
+    reason?: string;
+    packagingGross?: string;
+    extraChargeGross?: string;
+    extraChargeLabel?: string | null;
+  }
 ): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
   const narrow = settings.paperWidth === "MM_58";
@@ -186,6 +202,13 @@ export function renderReturnReceipt(
   lines.push(metaLine(w, "Date", formatDubai(new Date())));
   if (totals.reason) lines.push(...wrapText(`Reason: ${totals.reason}`, w));
   lines.push(divider(w));
+  if (totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0) {
+    lines.push(columns(w, "Packaging", money(totals.packagingGross)));
+  }
+  if (totals.extraChargeGross && Math.abs(Number(totals.extraChargeGross)) > 0) {
+    const label = (totals.extraChargeLabel || "Extra charge").trim() || "Extra charge";
+    lines.push(columns(w, clip(label, Math.max(8, w - 10)), money(totals.extraChargeGross)));
+  }
   lines.push(columns(w, narrow ? "Net excl." : "Net (Excl VAT)", money(totals.subtotalExclTax)));
   lines.push(columns(w, "VAT", money(totals.totalTax)));
   lines.push(columns(w, "REFUND AED", money(totals.grandTotal)));
@@ -274,6 +297,16 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     <div class="row"><span>Pay</span><span>${escapeHtml(order.paymentMethod)}</span></div>
     <hr/>
     ${items}
+    ${
+      Number(order.packagingGross) > 0
+        ? `<div class="row"><span>Packaging</span><span class="amt">${Number(order.packagingGross).toFixed(2)}</span></div>`
+        : ""
+    }
+    ${
+      Number(order.extraChargeGross) > 0
+        ? `<div class="row"><span>${escapeHtml(order.extraChargeLabel || "Extra charge")}</span><span class="amt">${Number(order.extraChargeGross).toFixed(2)}</span></div>`
+        : ""
+    }
     <hr/>
     <div class="row"><span>Subtotal excl. VAT</span><span class="amt">${Number(order.subtotalExclTax).toFixed(2)}</span></div>
     <div class="row"><span>VAT</span><span class="amt">${Number(order.totalTax).toFixed(2)}</span></div>
@@ -287,7 +320,15 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
 function renderReturnReceiptHtml(
   order: OrderDTO,
   settings: ShopSettingsDTO,
-  totals: { subtotalExclTax: string; totalTax: string; grandTotal: string; reason?: string }
+  totals: {
+    subtotalExclTax: string;
+    totalTax: string;
+    grandTotal: string;
+    reason?: string;
+    packagingGross?: string;
+    extraChargeGross?: string;
+    extraChargeLabel?: string | null;
+  }
 ): string {
   return `
   <div class="receipt">
@@ -299,6 +340,16 @@ function renderReturnReceiptHtml(
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date()))}</span></div>
     ${totals.reason ? `<div class="small">Reason: ${escapeHtml(totals.reason)}</div>` : ""}
     <hr/>
+    ${
+      totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0
+        ? `<div class="row"><span>Packaging</span><span class="amt">${Number(totals.packagingGross).toFixed(2)}</span></div>`
+        : ""
+    }
+    ${
+      totals.extraChargeGross && Math.abs(Number(totals.extraChargeGross)) > 0
+        ? `<div class="row"><span>${escapeHtml(totals.extraChargeLabel || "Extra charge")}</span><span class="amt">${Number(totals.extraChargeGross).toFixed(2)}</span></div>`
+        : ""
+    }
     <div class="row"><span>Net excl. VAT</span><span class="amt">${escapeHtml(Number(totals.subtotalExclTax).toFixed(2))}</span></div>
     <div class="row"><span>VAT</span><span class="amt">${escapeHtml(Number(totals.totalTax).toFixed(2))}</span></div>
     <div class="row total"><span>REFUND AED</span><span class="amt">${escapeHtml(Number(totals.grandTotal).toFixed(2))}</span></div>

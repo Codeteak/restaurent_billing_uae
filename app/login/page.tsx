@@ -63,9 +63,9 @@ function LoginForm() {
 
       <Card className="shadow-lg border-emerald-100">
         <CardHeader>
-          <CardTitle className="text-2xl">Kitchen POS</CardTitle>
+          <CardTitle className="text-2xl">Yaadro POS</CardTitle>
           <CardDescription>
-            Choose how you sign in. Sessions use a short access token plus a refresh token.
+            Restaurant billing for the UAE — AED, VAT invoices, and kitchen tickets.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

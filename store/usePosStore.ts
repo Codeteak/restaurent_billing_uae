@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { CartLine, PaymentMethod, PosProduct } from "@/lib/types";
-import { calcLineTax, fromFils, sumOrderTax } from "@/lib/tax/vat";
+import { calcLineTax, fromFils, sumOrderTaxWithCharges } from "@/lib/tax/vat";
 import {
   CUSTOMER_HELPER,
   getCheckoutBlockReason,
@@ -16,6 +16,9 @@ type PosState = {
   customerPhone: string;
   kitchenNotes: string;
   paymentMethod: PaymentMethod;
+  packagingChargeAed: number;
+  extraChargeAed: number;
+  extraChargeLabel: string;
   editingOrderId: string | null;
   customerError: string | null;
 
@@ -26,23 +29,33 @@ type PosState = {
   setCustomerPhone: (v: string) => void;
   setKitchenNotes: (v: string) => void;
   setPaymentMethod: (v: PaymentMethod) => void;
+  setPackagingChargeAed: (v: number) => void;
+  setExtraChargeAed: (v: number) => void;
+  setExtraChargeLabel: (v: string) => void;
   loadForEdit: (payload: {
     orderId: string;
     customerName?: string | null;
     customerPhone?: string | null;
     kitchenNotes?: string | null;
     paymentMethod: PaymentMethod;
+    packagingChargeAed?: number;
+    extraChargeAed?: number;
+    extraChargeLabel?: string | null;
     lines: CartLine[];
   }) => void;
   resetCart: () => void;
   canCheckout: () => boolean;
   getCheckoutHint: () => string | null;
   getCheckoutBlockReason: () => string | null;
-  getTotals: () => {
+  getTotals: (chargeTaxRate?: number) => {
     subtotalExclTax: number;
     totalTax: number;
     grandTotal: number;
     itemCount: number;
+    packagingGross: number;
+    packagingTax: number;
+    extraGross: number;
+    extraTax: number;
   };
   getCreatePayload: () =>
     | { ok: true; payload: unknown }
@@ -54,6 +67,11 @@ const newKey = () =>
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2);
 
+const clampCharge = (v: number) => {
+  if (!Number.isFinite(v) || v < 0) return 0;
+  return Math.min(500, Math.round(v * 100) / 100);
+};
+
 export const usePosStore = create<PosState>()(
   persist(
     (set, get) => ({
@@ -62,6 +80,9 @@ export const usePosStore = create<PosState>()(
       customerPhone: "",
       kitchenNotes: "",
       paymentMethod: "CARD",
+      packagingChargeAed: 0,
+      extraChargeAed: 0,
+      extraChargeLabel: "",
       editingOrderId: null,
       customerError: null,
 
@@ -102,6 +123,9 @@ export const usePosStore = create<PosState>()(
       setCustomerPhone: (v) => set({ customerPhone: v, customerError: null }),
       setKitchenNotes: (v) => set({ kitchenNotes: v }),
       setPaymentMethod: (v) => set({ paymentMethod: v }),
+      setPackagingChargeAed: (v) => set({ packagingChargeAed: clampCharge(v) }),
+      setExtraChargeAed: (v) => set({ extraChargeAed: clampCharge(v) }),
+      setExtraChargeLabel: (v) => set({ extraChargeLabel: v.slice(0, 60) }),
 
       loadForEdit: (payload) =>
         set({
@@ -110,6 +134,9 @@ export const usePosStore = create<PosState>()(
           customerPhone: payload.customerPhone || "",
           kitchenNotes: payload.kitchenNotes || "",
           paymentMethod: payload.paymentMethod,
+          packagingChargeAed: clampCharge(payload.packagingChargeAed ?? 0),
+          extraChargeAed: clampCharge(payload.extraChargeAed ?? 0),
+          extraChargeLabel: payload.extraChargeLabel || "",
           lines: payload.lines,
           customerError: null,
         }),
@@ -121,6 +148,9 @@ export const usePosStore = create<PosState>()(
           customerPhone: "",
           kitchenNotes: "",
           paymentMethod: "CARD",
+          packagingChargeAed: 0,
+          extraChargeAed: 0,
+          extraChargeLabel: "",
           editingOrderId: null,
           customerError: null,
         }),
@@ -147,8 +177,9 @@ export const usePosStore = create<PosState>()(
         );
       },
 
-      getTotals: () => {
-        const taxLines = get().lines.map((l) =>
+      getTotals: (chargeTaxRate = 5) => {
+        const s = get();
+        const taxLines = s.lines.map((l) =>
           calcLineTax({
             unitPriceAed: l.unitPrice,
             qty: l.qty,
@@ -156,12 +187,20 @@ export const usePosStore = create<PosState>()(
             taxInclusive: l.taxInclusive,
           })
         );
-        const totals = sumOrderTax(taxLines);
+        const totals = sumOrderTaxWithCharges(taxLines, {
+          packagingGrossAed: s.packagingChargeAed,
+          extraChargeGrossAed: s.extraChargeAed,
+          taxRate: chargeTaxRate,
+        });
         return {
           subtotalExclTax: fromFils(totals.subtotalExclTaxFils),
           totalTax: fromFils(totals.totalTaxFils),
           grandTotal: fromFils(totals.grandTotalFils),
-          itemCount: get().lines.reduce((s, l) => s + l.qty, 0),
+          itemCount: s.lines.reduce((sum, l) => sum + l.qty, 0),
+          packagingGross: fromFils(totals.packaging.grossFils),
+          packagingTax: fromFils(totals.packaging.taxFils),
+          extraGross: fromFils(totals.extra.grossFils),
+          extraTax: fromFils(totals.extra.taxFils),
         };
       },
 
@@ -183,6 +222,9 @@ export const usePosStore = create<PosState>()(
             customerPhone: customer.phone ?? null,
             kitchenNotes: s.kitchenNotes || null,
             paymentMethod: s.paymentMethod,
+            packagingChargeAed: s.packagingChargeAed,
+            extraChargeAed: s.extraChargeAed,
+            extraChargeLabel: s.extraChargeLabel || null,
             items: s.lines.map((l) => ({
               productId: l.productId,
               sku: l.sku,
@@ -205,6 +247,9 @@ export const usePosStore = create<PosState>()(
         customerPhone: s.customerPhone,
         kitchenNotes: s.kitchenNotes,
         paymentMethod: s.paymentMethod,
+        packagingChargeAed: s.packagingChargeAed,
+        extraChargeAed: s.extraChargeAed,
+        extraChargeLabel: s.extraChargeLabel,
         editingOrderId: s.editingOrderId,
       }),
     }

@@ -8,10 +8,12 @@ import {
   calcLineTax,
   fromFils,
   proportionalReturnFromSnapshot,
+  splitInclusiveChargeFils,
   sumOrderTax,
+  sumOrderTaxWithCharges,
   totalsReconcile,
 } from "../lib/tax/vat";
-import { validateCustomerCheckout } from "../lib/validation";
+import { createOrderSchema, validateCustomerCheckout } from "../lib/validation";
 import { sanitizeSku } from "../lib/sanitize";
 
 const prisma = new PrismaClient();
@@ -48,6 +50,50 @@ console.log("\n=== 1. UAE FTA VAT (integer fils) ===");
     calcLineTax({ unitPriceAed: 19.33, qty: 2, taxRate: 5, taxInclusive: false }),
   ]);
   check("D mixed cart reconciles fils", totalsReconcile(mixed));
+
+  const pack = splitInclusiveChargeFils(2.1, 5);
+  check("packaging 2.10 → net 2.00", fromFils(pack.baseFils) === 2);
+  check("packaging 2.10 → vat 0.10", fromFils(pack.taxFils) === 0.1);
+
+  const withFees = sumOrderTaxWithCharges(
+    [calcLineTax({ unitPriceAed: 42, qty: 1, taxRate: 5, taxInclusive: true })],
+    { packagingGrossAed: 2.1, extraChargeGrossAed: 5.25, taxRate: 5 }
+  );
+  check("items+fees reconcile", totalsReconcile(withFees));
+  check("items+fees grand 49.35", fromFils(withFees.grandTotalFils) === 49.35);
+
+  const parsedFees = createOrderSchema.safeParse({
+    paymentMethod: "CARD",
+    packagingChargeAed: 2.1,
+    extraChargeAed: 5.25,
+    extraChargeLabel: "Delivery",
+    items: [
+      {
+        productId: "p1",
+        sku: "SKU-1",
+        name: "Burger",
+        unitPrice: 42,
+        taxRate: 5,
+        taxInclusive: true,
+        qty: 1,
+      },
+    ],
+  });
+  check("createOrderSchema accepts charges", parsedFees.success === true);
+  check(
+    "createOrderSchema charge values",
+    parsedFees.success &&
+      parsedFees.data.packagingChargeAed === 2.1 &&
+      parsedFees.data.extraChargeAed === 5.25
+  );
+
+  // Full-return fee refund math (negative charge totals)
+  const fullRefundGross =
+    -fromFils(withFees.packaging.grossFils) - fromFils(withFees.extra.grossFils);
+  check(
+    "full return refunds packaging+extra gross",
+    Math.abs(fullRefundGross - (-2.1 - 5.25)) < 0.001
+  );
 }
 
 console.log("\n=== 2. Customer gate + phone-only name ===");
@@ -126,6 +172,12 @@ async function dbChecks() {
     taxRate: Number(product.taxRate),
     taxInclusive: product.taxInclusive,
   });
+  const charged = sumOrderTaxWithCharges([line], {
+    packagingGrossAed: 2.1,
+    extraChargeGrossAed: 5.25,
+    taxRate: 5,
+  });
+  check("DB prep items+fees reconcile", totalsReconcile(charged));
 
   const dateKey = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   // Use OrderCounter via transaction-like unique order number
@@ -139,9 +191,16 @@ async function dbChecks() {
       paymentMethod: "CARD",
       customerName: "Customer",
       customerPhone: "+971501234567",
-      subtotalExclTax: fromFils(line.lineBaseExclTaxFils),
-      totalTax: fromFils(line.lineTaxFils),
-      grandTotal: fromFils(line.lineTotalFils),
+      packagingGross: fromFils(charged.packaging.grossFils),
+      packagingBaseExclTax: fromFils(charged.packaging.baseFils),
+      packagingTax: fromFils(charged.packaging.taxFils),
+      extraChargeGross: fromFils(charged.extra.grossFils),
+      extraChargeLabel: "Delivery",
+      extraChargeBaseExclTax: fromFils(charged.extra.baseFils),
+      extraChargeTax: fromFils(charged.extra.taxFils),
+      subtotalExclTax: fromFils(charged.subtotalExclTaxFils),
+      totalTax: fromFils(charged.totalTaxFils),
+      grandTotal: fromFils(charged.grandTotalFils),
       createdById: admin.id,
       items: {
         create: [
@@ -177,7 +236,15 @@ async function dbChecks() {
 
   check(
     "order grandTotal unchanged after catalog edit",
-    Number(frozen!.grandTotal) === fromFils(line.lineTotalFils)
+    Number(frozen!.grandTotal) === fromFils(charged.grandTotalFils)
+  );
+  check(
+    "order packaging snapshot preserved",
+    Number(frozen!.packagingGross) === 2.1 && Number(frozen!.packagingTax) === 0.1
+  );
+  check(
+    "order extra snapshot preserved",
+    Number(frozen!.extraChargeGross) === 5.25 && frozen!.extraChargeLabel === "Delivery"
   );
   check(
     "order item unitPrice snapshot unchanged",
@@ -198,7 +265,56 @@ async function dbChecks() {
       Math.round(Number(frozen!.grandTotal) * 100)
   );
 
+  // Simulate full-return charge refund persist
+  const ret = await prisma.return.create({
+    data: {
+      orderId: order.id,
+      returnReason: "Audit full return",
+      packagingGross: -Number(frozen!.packagingGross),
+      packagingBaseExclTax: -Number(frozen!.packagingBaseExclTax),
+      packagingTax: -Number(frozen!.packagingTax),
+      extraChargeGross: -Number(frozen!.extraChargeGross),
+      extraChargeBaseExclTax: -Number(frozen!.extraChargeBaseExclTax),
+      extraChargeTax: -Number(frozen!.extraChargeTax),
+      subtotalExclTax: -(
+        Number(frozen!.items[0].lineBaseExclTax) +
+        Number(frozen!.packagingBaseExclTax) +
+        Number(frozen!.extraChargeBaseExclTax)
+      ),
+      totalTax: -(
+        Number(frozen!.items[0].lineTax) +
+        Number(frozen!.packagingTax) +
+        Number(frozen!.extraChargeTax)
+      ),
+      grandTotal: -Number(frozen!.grandTotal),
+      createdById: admin.id,
+      items: {
+        create: [
+          {
+            orderItemId: frozen!.items[0].id,
+            sku: frozen!.items[0].sku,
+            name: frozen!.items[0].name,
+            qty: 2,
+            lineBaseExclTax: -Number(frozen!.items[0].lineBaseExclTax),
+            lineTax: -Number(frozen!.items[0].lineTax),
+            lineTotal: -Number(frozen!.items[0].lineTotal),
+          },
+        ],
+      },
+    },
+  });
+  check(
+    "full return stores negative packaging refund",
+    Number(ret.packagingGross) === -2.1
+  );
+  check(
+    "full return stores negative extra refund",
+    Number(ret.extraChargeGross) === -5.25
+  );
+
   // Cleanup
+  await prisma.returnItem.deleteMany({ where: { returnId: ret.id } });
+  await prisma.return.delete({ where: { id: ret.id } });
   await prisma.orderItem.deleteMany({ where: { orderId: order.id } });
   await prisma.order.delete({ where: { id: order.id } });
   await prisma.product.delete({ where: { id: product.id } });

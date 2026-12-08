@@ -114,6 +114,15 @@ model Order {
   customerName     String?
   customerPhone    String?
   kitchenNotes     String?
+  /** VAT-inclusive packaging fee (AED). 0 = none. */
+  packagingGross         Decimal @default(0) @db.Decimal(12, 2)
+  packagingBaseExclTax   Decimal @default(0) @db.Decimal(12, 2)
+  packagingTax           Decimal @default(0) @db.Decimal(12, 2)
+  /** VAT-inclusive extra fee (AED). 0 = none. */
+  extraChargeGross       Decimal @default(0) @db.Decimal(12, 2)
+  extraChargeLabel       String?
+  extraChargeBaseExclTax Decimal @default(0) @db.Decimal(12, 2)
+  extraChargeTax         Decimal @default(0) @db.Decimal(12, 2)
   subtotalExclTax  Decimal       @db.Decimal(12, 2)
   totalTax         Decimal       @db.Decimal(12, 2)
   grandTotal       Decimal       @db.Decimal(12, 2)
@@ -157,6 +166,13 @@ model Return {
   id              String   @id @default(cuid())
   orderId         String
   returnReason    String
+  /** Negative refund amounts when full return also refunds fees (else 0). */
+  packagingGross         Decimal @default(0) @db.Decimal(12, 2)
+  packagingBaseExclTax   Decimal @default(0) @db.Decimal(12, 2)
+  packagingTax           Decimal @default(0) @db.Decimal(12, 2)
+  extraChargeGross       Decimal @default(0) @db.Decimal(12, 2)
+  extraChargeBaseExclTax Decimal @default(0) @db.Decimal(12, 2)
+  extraChargeTax         Decimal @default(0) @db.Decimal(12, 2)
   subtotalExclTax Decimal  @db.Decimal(12, 2)
   totalTax        Decimal  @db.Decimal(12, 2)
   grandTotal      Decimal  @db.Decimal(12, 2)

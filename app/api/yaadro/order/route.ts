@@ -30,6 +30,36 @@ export async function POST(request: Request) {
     const order = (await request.json()) as OrderDTO;
     const phone = order.customerPhone ? normalizeCustomerPhone(order.customerPhone) : "";
 
+    const items = (order.items || []).map((item) => ({
+      item_name: item.name,
+      quantity: item.qty,
+      price: Number(item.unitPrice),
+      totalamount: Number(item.lineTotal),
+      vat: Number(item.lineTax),
+    }));
+
+    const packagingGross = Number(order.packagingGross) || 0;
+    if (packagingGross > 0) {
+      items.push({
+        item_name: "Packaging",
+        quantity: 1,
+        price: packagingGross,
+        totalamount: packagingGross,
+        vat: Number(order.packagingTax) || 0,
+      });
+    }
+
+    const extraGross = Number(order.extraChargeGross) || 0;
+    if (extraGross > 0) {
+      items.push({
+        item_name: (order.extraChargeLabel || "Extra charge").trim() || "Extra charge",
+        quantity: 1,
+        price: extraGross,
+        totalamount: extraGross,
+        vat: Number(order.extraChargeTax) || 0,
+      });
+    }
+
     const payload = {
       shop_id: shopId,
       bill_no: order.orderNumber,
@@ -37,13 +67,7 @@ export async function POST(request: Request) {
       customer_phone_number: phone.replace(/^\+/, "") || phone,
       address: "",
       total_amount: Number(order.grandTotal),
-      items: (order.items || []).map((item) => ({
-        item_name: item.name,
-        quantity: item.qty,
-        price: Number(item.unitPrice),
-        totalamount: Number(item.lineTotal),
-        vat: Number(item.lineTax),
-      })),
+      items,
       urgency: "Normal",
       payment_mode: order.paymentMethod === "CARD" ? "card" : "cash",
     };

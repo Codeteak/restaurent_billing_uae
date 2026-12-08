@@ -104,6 +104,40 @@ export function sumOrderTax(lines: TaxLineResult[]): OrderTaxTotals {
   return { subtotalExclTaxFils, totalTaxFils, grandTotalFils };
 }
 
+export type InclusiveChargeSplit = {
+  baseFils: number;
+  taxFils: number;
+  grossFils: number;
+};
+
+/** Split a VAT-inclusive order-level charge (packaging / extra) into net + VAT. */
+export function splitInclusiveChargeFils(grossAed: number, taxRate: number): InclusiveChargeSplit {
+  const grossFils = Math.max(0, toFils(Number(grossAed) || 0));
+  if (grossFils === 0) return { baseFils: 0, taxFils: 0, grossFils: 0 };
+  const taxFils = vatFromInclusiveGrossFils(grossFils, taxRate);
+  return { baseFils: grossFils - taxFils, taxFils, grossFils };
+}
+
+/** Items + VAT-inclusive packaging/extra — keeps subtotal + tax === grand in fils. */
+export function sumOrderTaxWithCharges(
+  lines: TaxLineResult[],
+  charges: { packagingGrossAed: number; extraChargeGrossAed: number; taxRate: number }
+): OrderTaxTotals & {
+  packaging: InclusiveChargeSplit;
+  extra: InclusiveChargeSplit;
+} {
+  const items = sumOrderTax(lines);
+  const packaging = splitInclusiveChargeFils(charges.packagingGrossAed, charges.taxRate);
+  const extra = splitInclusiveChargeFils(charges.extraChargeGrossAed, charges.taxRate);
+  return {
+    packaging,
+    extra,
+    subtotalExclTaxFils: items.subtotalExclTaxFils + packaging.baseFils + extra.baseFils,
+    totalTaxFils: items.totalTaxFils + packaging.taxFils + extra.taxFils,
+    grandTotalFils: items.grandTotalFils + packaging.grossFils + extra.grossFils,
+  };
+}
+
 /** Assert invoice identity: subtotal + tax === grand (exact fils). */
 export function totalsReconcile(totals: OrderTaxTotals): boolean {
   return totals.subtotalExclTaxFils + totals.totalTaxFils === totals.grandTotalFils;
