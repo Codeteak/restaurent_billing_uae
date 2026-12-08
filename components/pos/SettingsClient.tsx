@@ -63,11 +63,12 @@ export function SettingsClient() {
           />
         </div>
         <div className="grid gap-1">
-          <Label>UAE TRN</Label>
+          <Label>UAE TRN (optional)</Label>
           <Input
             className="h-11"
             value={form.trn}
             onChange={(e) => setForm({ ...form, trn: e.target.value })}
+            placeholder="Leave blank to hide TRN on receipts"
           />
         </div>
         <div className="grid gap-1">
@@ -102,24 +103,31 @@ export function SettingsClient() {
             80mm
           </Button>
         </div>
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            className="h-11 flex-1"
-            variant={form.printMode === "SYSTEM" ? "default" : "outline"}
-            onClick={() => setForm({ ...form, printMode: "SYSTEM" })}
-          >
-            System Print
-          </Button>
-          <Button
-            type="button"
-            className="h-11 flex-1"
-            variant={form.printMode === "BLUETOOTH" ? "default" : "outline"}
-            onClick={() => setForm({ ...form, printMode: "BLUETOOTH" })}
-          >
-            Bluetooth ESC/POS
-          </Button>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              ["SYSTEM", "System (USB/Wi‑Fi OS)"],
+              ["BLUETOOTH", "Bluetooth"],
+              ["USB", "USB WebUSB"],
+              ["NETWORK", "Wi‑Fi / Network"],
+            ] as const
+          ).map(([mode, label]) => (
+            <Button
+              key={mode}
+              type="button"
+              className="h-11"
+              variant={form.printMode === mode ? "default" : "outline"}
+              onClick={() => setForm({ ...form, printMode: mode })}
+            >
+              {label}
+            </Button>
+          ))}
         </div>
+        <p className="text-xs text-muted-foreground">
+          Default for new devices. Each counter can override in the header. Wi‑Fi raw ESC/POS needs{" "}
+          <code>npm run print:bridge</code> on the counter PC (or use System mode with an installed
+          printer).
+        </p>
         <Button
           className="h-11"
           disabled={pending}

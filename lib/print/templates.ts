@@ -2,76 +2,122 @@ import type { KotLineDiff, OrderDTO, ShopSettingsDTO } from "@/lib/types";
 import { CHARS_PER_LINE, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
-function padLine(width: number, left: string, right: string) {
-  const space = Math.max(1, width - left.length - right.length);
-  return left + " ".repeat(space) + right;
+const MONEY_WIDTH = 10; // e.g. " 99999.99"
+
+function money(value: number | string): string {
+  const n = Number(value);
+  const s = (Number.isFinite(n) ? n : 0).toFixed(2);
+  return s.length > MONEY_WIDTH ? s.slice(0, MONEY_WIDTH) : s.padStart(MONEY_WIDTH, " ");
+}
+
+function clip(text: string, max: number): string {
+  const t = (text || "").trim();
+  if (max <= 0) return "";
+  if (t.length <= max) return t;
+  if (max <= 1) return t.slice(0, max);
+  return `${t.slice(0, max - 1)}…`;
+}
+
+/** Left/right columns that NEVER exceed `width` — right column reserved for prices. */
+export function columns(width: number, left: string, right: string, rightWidth = MONEY_WIDTH): string {
+  const rw = Math.min(rightWidth, width - 2);
+  const lw = Math.max(1, width - rw - 1);
+  const L = clip(left, lw).padEnd(lw, " ");
+  const R = clip(right.trim(), rw).padStart(rw, " ");
+  return `${L} ${R}`;
 }
 
 function center(width: number, text: string) {
-  const t = text.slice(0, width);
+  const t = clip(text, width);
   const pad = Math.max(0, Math.floor((width - t.length) / 2));
-  return " ".repeat(pad) + t;
+  return `${" ".repeat(pad)}${t}`.padEnd(width, " ");
 }
 
 function divider(width: number, char = "-") {
   return char.repeat(width);
 }
 
-function wrapRtlSafe(text: string, width: number): string[] {
-  const t = (text || "").trim();
-  if (!t) return [];
-  if (t.length <= width) return [t];
-  const lines: string[] = [];
-  let rest = t;
+/** Wrap without overflowing; prefers spaces, else hard-break. */
+function wrapText(text: string, width: number): string[] {
+  const raw = (text || "").trim();
+  if (!raw) return [];
+  if (raw.length <= width) return [raw];
+
+  const out: string[] = [];
+  let rest = raw;
   while (rest.length > width) {
-    lines.push(rest.slice(0, width));
-    rest = rest.slice(width);
+    let breakAt = rest.lastIndexOf(" ", width);
+    if (breakAt < Math.floor(width / 3)) breakAt = width;
+    out.push(rest.slice(0, breakAt).trimEnd());
+    rest = rest.slice(breakAt).trimStart();
   }
-  if (rest) lines.push(rest);
+  if (rest) out.push(rest);
+  return out;
+}
+
+function metaLine(width: number, label: string, value: string) {
+  const prefix = `${label}: `;
+  const room = Math.max(1, width - prefix.length);
+  return `${prefix}${clip(value, room)}`;
+}
+
+function itemBlock(
+  width: number,
+  name: string,
+  nameAlt: string | null | undefined,
+  qty: number,
+  unitPrice: number | string,
+  lineTotal: number | string
+): string[] {
+  const lines: string[] = [];
+  lines.push(...wrapText(name, width));
+  if (nameAlt) lines.push(...wrapText(nameAlt, width));
+  const left = `${qty} x ${Number(unitPrice).toFixed(2)}`;
+  lines.push(columns(width, left, money(lineTotal)));
   return lines;
 }
 
 export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
+  const narrow = settings.paperWidth === "MM_58";
   const lines: string[] = [];
+
   lines.push(center(w, settings.shopName));
   if (settings.shopNameAr) lines.push(center(w, settings.shopNameAr));
   lines.push(center(w, "TAX INVOICE"));
   if (settings.address) {
-    for (const part of wrapRtlSafe(settings.address, w)) lines.push(center(w, part));
+    for (const part of wrapText(settings.address, w)) lines.push(center(w, part));
   }
   if (settings.phone) lines.push(center(w, settings.phone));
-  lines.push(center(w, `TRN: ${settings.trn}`));
+  if (settings.trn?.trim()) lines.push(center(w, `TRN ${settings.trn.trim()}`));
   lines.push(divider(w));
-  lines.push(`Invoice #: ${order.orderNumber}`);
-  lines.push(`Token: ${order.tokenNumber}`);
-  lines.push(`Date: ${formatDubai(new Date(order.createdAt))}`);
-  if (order.customerName) lines.push(`Customer: ${order.customerName}`);
-  if (order.customerPhone) lines.push(`Phone: ${order.customerPhone}`);
-  lines.push(`Payment: ${order.paymentMethod}`);
+
+  lines.push(metaLine(w, "Invoice", order.orderNumber));
+  lines.push(metaLine(w, "Token", String(order.tokenNumber)));
+  lines.push(metaLine(w, "Date", formatDubai(new Date(order.createdAt))));
+  if (order.customerName) lines.push(metaLine(w, "Customer", order.customerName));
+  if (order.customerPhone) lines.push(metaLine(w, "Phone", order.customerPhone));
+  lines.push(metaLine(w, "Pay", order.paymentMethod));
   lines.push(divider(w));
 
   for (const item of order.items) {
-    lines.push(...wrapRtlSafe(item.name, w));
-    if (item.nameAlt) lines.push(...wrapRtlSafe(item.nameAlt, w));
     lines.push(
-      padLine(
-        w,
-        `${item.qty} x ${Number(item.unitPrice).toFixed(2)}`,
-        Number(item.lineTotal).toFixed(2)
-      )
+      ...itemBlock(w, item.name, item.nameAlt, item.qty, item.unitPrice, item.lineTotal)
     );
   }
 
   lines.push(divider(w));
-  lines.push(padLine(w, "Subtotal (Excl VAT)", Number(order.subtotalExclTax).toFixed(2)));
-  lines.push(padLine(w, "VAT", Number(order.totalTax).toFixed(2)));
-  lines.push(padLine(w, "GRAND TOTAL AED", Number(order.grandTotal).toFixed(2)));
+  lines.push(
+    columns(w, narrow ? "Subtotal excl." : "Subtotal (Excl VAT)", money(order.subtotalExclTax))
+  );
+  lines.push(columns(w, "VAT", money(order.totalTax)));
+  lines.push(columns(w, narrow ? "TOTAL AED" : "GRAND TOTAL AED", money(order.grandTotal)));
   lines.push(divider(w));
   lines.push(center(w, "Thank you / شكراً"));
+  lines.push(center(w, "Powered by Codeteak"));
   lines.push("");
   lines.push("");
-  return lines.join("\n");
+  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
 }
 
 export function renderKot(
@@ -103,25 +149,25 @@ export function renderKot(
         d.previousQty != null && d.change !== "ADDED" && d.change !== "REMOVED"
           ? `${d.previousQty}->${d.qty}`
           : String(d.qty);
-      lines.push(`${tag} ${qtyLabel}x ${d.name}`);
-      if (d.nameAlt) lines.push(`    ${d.nameAlt}`);
+      lines.push(...wrapText(`${tag} ${qtyLabel}x ${d.name}`, w));
+      if (d.nameAlt) lines.push(...wrapText(`  ${d.nameAlt}`, w));
     }
   } else {
     for (const item of order.items) {
-      lines.push(`${item.qty}x ${item.name}`);
-      if (item.nameAlt) lines.push(`    ${item.nameAlt}`);
+      lines.push(...wrapText(`${item.qty}x ${item.name}`, w));
+      if (item.nameAlt) lines.push(...wrapText(`  ${item.nameAlt}`, w));
     }
   }
 
   if (order.kitchenNotes) {
     lines.push(divider(w));
-    lines.push("NOTES:");
-    lines.push(...wrapRtlSafe(order.kitchenNotes, w));
+    lines.push(clip("NOTES:", w));
+    lines.push(...wrapText(order.kitchenNotes, w));
   }
   lines.push(divider(w, "="));
   lines.push("");
   lines.push("");
-  return lines.join("\n");
+  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
 }
 
 export function renderReturnReceipt(
@@ -130,21 +176,22 @@ export function renderReturnReceipt(
   totals: { subtotalExclTax: string; totalTax: string; grandTotal: string; reason?: string }
 ): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
+  const narrow = settings.paperWidth === "MM_58";
   const lines: string[] = [];
   lines.push(center(w, settings.shopName));
   lines.push(center(w, "RETURN / REFUND"));
-  lines.push(center(w, `TRN: ${settings.trn}`));
+  if (settings.trn?.trim()) lines.push(center(w, `TRN ${settings.trn.trim()}`));
   lines.push(divider(w));
-  lines.push(`Order: ${order.orderNumber}`);
-  lines.push(`Date: ${formatDubai(new Date())}`);
-  if (totals.reason) lines.push(...wrapRtlSafe(`Reason: ${totals.reason}`, w));
+  lines.push(metaLine(w, "Order", order.orderNumber));
+  lines.push(metaLine(w, "Date", formatDubai(new Date())));
+  if (totals.reason) lines.push(...wrapText(`Reason: ${totals.reason}`, w));
   lines.push(divider(w));
-  lines.push(padLine(w, "Net (Excl VAT)", totals.subtotalExclTax));
-  lines.push(padLine(w, "VAT", totals.totalTax));
-  lines.push(padLine(w, "REFUND AED", totals.grandTotal));
+  lines.push(columns(w, narrow ? "Net excl." : "Net (Excl VAT)", money(totals.subtotalExclTax)));
+  lines.push(columns(w, "VAT", money(totals.totalTax)));
+  lines.push(columns(w, "REFUND AED", money(totals.grandTotal)));
   lines.push(divider(w));
   lines.push("");
-  return lines.join("\n");
+  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
 }
 
 export function renderPrintJob(job: PrintJob): string {
@@ -163,4 +210,98 @@ export function renderPrintJob(job: PrintJob): string {
     );
   }
   return renderKot(job.order, job.settings, job.kind === "REVISED_KOT", job.kotDiffs);
+}
+
+/** Browser/system print: HTML layout so amounts never overlap (CSS columns). */
+export function renderPrintJobHtml(job: PrintJob): string {
+  const text = renderPrintJob(job);
+  if (job.kind === "Z_REPORT" || !job.order) {
+    return `<pre class="receipt-pre">${escapeHtml(text)}</pre>`;
+  }
+
+  if (job.kind === "CUSTOMER") return renderCustomerReceiptHtml(job.order, job.settings);
+  if (job.kind === "RETURN") {
+    return renderReturnReceiptHtml(
+      job.order,
+      job.settings,
+      job.returnTotals || {
+        subtotalExclTax: "0.00",
+        totalTax: "0.00",
+        grandTotal: "0.00",
+      }
+    );
+  }
+  return `<pre class="receipt-pre">${escapeHtml(text)}</pre>`;
+}
+
+function escapeHtml(s: string) {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): string {
+  const items = order.items
+    .map(
+      (item) => `
+      <div class="item">
+        <div class="item-name">${escapeHtml(item.name)}</div>
+        ${item.nameAlt ? `<div class="item-alt" dir="rtl">${escapeHtml(item.nameAlt)}</div>` : ""}
+        <div class="row">
+          <span class="muted">${item.qty}&nbsp;×&nbsp;${Number(item.unitPrice).toFixed(2)}</span>
+          <span class="amt">${Number(item.lineTotal).toFixed(2)}</span>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  return `
+  <div class="receipt">
+    <div class="center bold">${escapeHtml(settings.shopName)}</div>
+    ${settings.shopNameAr ? `<div class="center" dir="rtl">${escapeHtml(settings.shopNameAr)}</div>` : ""}
+    <div class="center title">TAX INVOICE</div>
+    ${settings.address ? `<div class="center small">${escapeHtml(settings.address)}</div>` : ""}
+    ${settings.phone ? `<div class="center small">${escapeHtml(settings.phone)}</div>` : ""}
+    ${settings.trn?.trim() ? `<div class="center small">TRN ${escapeHtml(settings.trn.trim())}</div>` : ""}
+    <hr/>
+    <div class="row"><span>Invoice</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
+    <div class="row"><span>Token</span><span>${order.tokenNumber}</span></div>
+    <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date(order.createdAt)))}</span></div>
+    ${order.customerName ? `<div class="row"><span>Customer</span><span>${escapeHtml(order.customerName)}</span></div>` : ""}
+    ${order.customerPhone ? `<div class="row"><span>Phone</span><span>${escapeHtml(order.customerPhone)}</span></div>` : ""}
+    <div class="row"><span>Pay</span><span>${escapeHtml(order.paymentMethod)}</span></div>
+    <hr/>
+    ${items}
+    <hr/>
+    <div class="row"><span>Subtotal excl. VAT</span><span class="amt">${Number(order.subtotalExclTax).toFixed(2)}</span></div>
+    <div class="row"><span>VAT</span><span class="amt">${Number(order.totalTax).toFixed(2)}</span></div>
+    <div class="row total"><span>TOTAL AED</span><span class="amt">${Number(order.grandTotal).toFixed(2)}</span></div>
+    <hr/>
+    <div class="center small">Thank you / شكراً</div>
+    <div class="center small">Powered by Codeteak</div>
+  </div>`;
+}
+
+function renderReturnReceiptHtml(
+  order: OrderDTO,
+  settings: ShopSettingsDTO,
+  totals: { subtotalExclTax: string; totalTax: string; grandTotal: string; reason?: string }
+): string {
+  return `
+  <div class="receipt">
+    <div class="center bold">${escapeHtml(settings.shopName)}</div>
+    <div class="center title">RETURN / REFUND</div>
+    ${settings.trn?.trim() ? `<div class="center small">TRN ${escapeHtml(settings.trn.trim())}</div>` : ""}
+    <hr/>
+    <div class="row"><span>Order</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
+    <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date()))}</span></div>
+    ${totals.reason ? `<div class="small">Reason: ${escapeHtml(totals.reason)}</div>` : ""}
+    <hr/>
+    <div class="row"><span>Net excl. VAT</span><span class="amt">${escapeHtml(Number(totals.subtotalExclTax).toFixed(2))}</span></div>
+    <div class="row"><span>VAT</span><span class="amt">${escapeHtml(Number(totals.totalTax).toFixed(2))}</span></div>
+    <div class="row total"><span>REFUND AED</span><span class="amt">${escapeHtml(Number(totals.grandTotal).toFixed(2))}</span></div>
+    <hr/>
+  </div>`;
 }

@@ -7,8 +7,11 @@ import {
   disconnectBluetoothPrinter,
   getBluetoothStatus,
 } from "@/lib/print/bluetooth";
+import { connectUsbPrinter, disconnectUsbPrinter, getUsbStatus } from "@/lib/print/usb";
+import { getNetworkStatus } from "@/lib/print/network";
 import { loadPrinterPrefs, mergePrintSettings, savePrinterPrefs } from "@/lib/print/localPrefs";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -16,8 +19,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Bluetooth, Printer } from "lucide-react";
+import { Bluetooth, Cable, Printer, Wifi } from "lucide-react";
 
 export function PrinterStatusChip({
   settings,
@@ -28,6 +38,12 @@ export function PrinterStatusChip({
 }) {
   const [effective, setEffective] = useState(() => mergePrintSettings(settings));
   const [ble, setBle] = useState(getBluetoothStatus());
+  const [usb, setUsb] = useState(getUsbStatus());
+  const [net, setNet] = useState(getNetworkStatus());
+  const [netHost, setNetHost] = useState(net.host || "");
+  const [netPort, setNetPort] = useState(String(net.port || 9100));
+  const [bridgeUrl, setBridgeUrl] = useState(net.bridgeUrl);
+  const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
 
   useEffect(() => {
@@ -35,27 +51,43 @@ export function PrinterStatusChip({
   }, [settings]);
 
   useEffect(() => {
-    const t = setInterval(() => setBle(getBluetoothStatus()), 2000);
+    const t = setInterval(() => {
+      setBle(getBluetoothStatus());
+      setUsb(getUsbStatus());
+      setNet(getNetworkStatus());
+    }, 2000);
     return () => clearInterval(t);
   }, []);
 
-  const patchLocal = (paperWidth?: PaperWidth, printMode?: PrintMode) => {
-    const prefs = {
-      ...loadPrinterPrefs(),
-      ...(paperWidth ? { paperWidth } : {}),
-      ...(printMode ? { printMode } : {}),
-    };
+  const patchLocal = (patch: Parameters<typeof savePrinterPrefs>[0]) => {
+    const prefs = { ...loadPrinterPrefs(), ...patch };
     savePrinterPrefs(prefs);
     const next = mergePrintSettings(settings);
     setEffective(next);
     onSettingsChange(next);
+    setNet(getNetworkStatus());
   };
+
+  const modeHint =
+    effective.printMode === "SYSTEM"
+      ? "OS printer (USB / Wi‑Fi installed)"
+      : effective.printMode === "BLUETOOTH"
+        ? ble.connected
+          ? `BT: ${ble.deviceName}`
+          : "Bluetooth — connect"
+        : effective.printMode === "USB"
+          ? usb.connected
+            ? `USB: ${usb.deviceName}`
+            : "USB — connect"
+          : net.configured
+            ? `LAN ${net.host}:${net.port}`
+            : "Wi‑Fi — set IP";
 
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
       <Select
         value={effective.paperWidth}
-        onValueChange={(v) => patchLocal(v as PaperWidth, undefined)}
+        onValueChange={(v) => patchLocal({ paperWidth: v as PaperWidth })}
       >
         <SelectTrigger className="h-11 w-[100px]">
           <SelectValue placeholder="Paper" />
@@ -68,18 +100,20 @@ export function PrinterStatusChip({
 
       <Select
         value={effective.printMode}
-        onValueChange={(v) => patchLocal(undefined, v as PrintMode)}
+        onValueChange={(v) => patchLocal({ printMode: v as PrintMode })}
       >
-        <SelectTrigger className="h-11 w-[130px]">
+        <SelectTrigger className="h-11 w-[150px]">
           <SelectValue placeholder="Mode" />
         </SelectTrigger>
         <SelectContent position="popper" className="z-[100]">
-          <SelectItem value="SYSTEM">System Print</SelectItem>
+          <SelectItem value="SYSTEM">System (USB/Wi‑Fi)</SelectItem>
           <SelectItem value="BLUETOOTH">Bluetooth</SelectItem>
+          <SelectItem value="USB">USB (WebUSB)</SelectItem>
+          <SelectItem value="NETWORK">Wi‑Fi / Network</SelectItem>
         </SelectContent>
       </Select>
 
-      {effective.printMode === "BLUETOOTH" ? (
+      {effective.printMode === "BLUETOOTH" && (
         <Button
           type="button"
           variant={ble.connected ? "secondary" : "outline"}
@@ -90,7 +124,7 @@ export function PrinterStatusChip({
               if (ble.connected) {
                 await disconnectBluetoothPrinter();
                 setBle(getBluetoothStatus());
-                toast.message("Printer disconnected");
+                toast.message("Bluetooth disconnected");
                 return;
               }
               const res = await connectBluetoothPrinter();
@@ -101,13 +135,109 @@ export function PrinterStatusChip({
           }
         >
           <Bluetooth className="size-4" />
-          {ble.connected ? `Connected: ${ble.deviceName || "Printer"}` : "Connect Printer"}
+          {ble.connected ? "BT Connected" : "Connect BT"}
         </Button>
-      ) : (
+      )}
+
+      {effective.printMode === "USB" && (
+        <Button
+          type="button"
+          variant={usb.connected ? "secondary" : "outline"}
+          className="h-11 gap-1.5"
+          disabled={pending}
+          onClick={() =>
+            start(async () => {
+              if (usb.connected) {
+                await disconnectUsbPrinter();
+                setUsb(getUsbStatus());
+                toast.message("USB disconnected");
+                return;
+              }
+              const res = await connectUsbPrinter();
+              setUsb(getUsbStatus());
+              if (!res.ok) toast.error(res.error || "USB connect failed");
+              else toast.success(`Connected: ${res.name}`);
+            })
+          }
+        >
+          <Cable className="size-4" />
+          {usb.connected ? "USB Connected" : "Connect USB"}
+        </Button>
+      )}
+
+      {effective.printMode === "NETWORK" && (
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger asChild>
+            <Button type="button" variant="outline" className="h-11 gap-1.5">
+              <Wifi className="size-4" />
+              {net.configured ? "Network IP" : "Set Wi‑Fi IP"}
+            </Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Wi‑Fi / LAN thermal printer</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3 text-sm">
+              <p className="text-muted-foreground">
+                For raw ESC/POS over the LAN, run a local bridge on this PC:{" "}
+                <code className="text-xs">npm run print:bridge</code>. Or install the printer in
+                Windows/macOS and use <strong>System (USB/Wi‑Fi)</strong> mode instead.
+              </p>
+              <div className="grid gap-1">
+                <label className="text-xs font-medium">Printer IP</label>
+                <Input
+                  className="h-11"
+                  placeholder="192.168.1.50"
+                  value={netHost}
+                  onChange={(e) => setNetHost(e.target.value)}
+                />
+              </div>
+              <div className="grid gap-1">
+                <label className="text-xs font-medium">Port (usually 9100)</label>
+                <Input
+                  className="h-11"
+                  inputMode="numeric"
+                  value={netPort}
+                  onChange={(e) => setNetPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
+                />
+              </div>
+              <div className="grid gap-1">
+                <label className="text-xs font-medium">Local bridge URL</label>
+                <Input
+                  className="h-11"
+                  value={bridgeUrl}
+                  onChange={(e) => setBridgeUrl(e.target.value)}
+                />
+              </div>
+              <Button
+                className="h-11 w-full"
+                onClick={() => {
+                  patchLocal({
+                    printMode: "NETWORK",
+                    networkHost: netHost.trim(),
+                    networkPort: Number(netPort) || 9100,
+                    bridgeUrl: bridgeUrl.trim() || "http://127.0.0.1:39100/print",
+                  });
+                  setOpen(false);
+                  toast.success("Network printer saved on this device");
+                }}
+              >
+                Save network printer
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {effective.printMode === "SYSTEM" && (
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
-          <Printer className="size-3.5" /> System
+          <Printer className="size-3.5" /> System dialog
         </span>
       )}
+
+      <span className="hidden lg:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
+        {modeHint}
+      </span>
     </div>
   );
 }

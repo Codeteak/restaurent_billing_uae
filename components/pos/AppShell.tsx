@@ -22,6 +22,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { PrinterStatusChip } from "@/components/pos/PrinterStatus";
+import { PoweredBy, YaadroMark } from "@/components/brand/PoweredBy";
 import { toast } from "sonner";
 import {
   LayoutGrid,
@@ -63,10 +64,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-dvh flex flex-col bg-background">
       <header className="sticky top-0 z-40 border-b bg-white/90 backdrop-blur">
         <div className="mx-auto max-w-[1600px] px-3 py-2 flex items-center gap-2 flex-wrap">
-          <div className="min-w-0">
-            <div className="font-semibold truncate">{settings?.shopName || "Yaadro Kitchen"}</div>
-            <div className="text-xs text-muted-foreground truncate" dir="rtl">
-              {settings?.shopNameAr}
+          <div className="min-w-0 flex items-center gap-2">
+            <YaadroMark variant="icon" className="size-9 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold truncate">{settings?.shopName || "Yaadro Kitchen"}</div>
+              <div className="text-xs text-muted-foreground truncate" dir="rtl">
+                {settings?.shopNameAr}
+              </div>
             </div>
           </div>
 
@@ -197,6 +201,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
       <main className="flex-1 mx-auto w-full max-w-[1600px]">{children}</main>
+      <footer className="border-t bg-white/80">
+        <div className="mx-auto max-w-[1600px] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-[11px] text-muted-foreground">Yaadro Kitchen POS · UAE</div>
+          <PoweredBy compact />
+        </div>
+      </footer>
     </div>
   );
 }

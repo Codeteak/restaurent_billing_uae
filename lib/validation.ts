@@ -361,9 +361,10 @@ export const settingsSchema = z.object({
   shopNameAr: z.string().max(120).optional().default(""),
   address: z.string().min(1).max(300),
   phone: z.string().min(3).max(30),
-  trn: z.string().min(5).max(30),
+  // Optional UAE TRN — empty means omit from receipts / reports
+  trn: z.string().max(30).optional().default(""),
   defaultTaxRate: z.coerce.number().min(0).max(100),
   currency: z.literal("AED").default("AED"),
   paperWidth: z.enum(["MM_58", "MM_80"]),
-  printMode: z.enum(["BLUETOOTH", "SYSTEM"]),
+  printMode: z.enum(["SYSTEM", "BLUETOOTH", "USB", "NETWORK"]),
 });

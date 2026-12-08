@@ -132,6 +132,7 @@ export function ProductsClient() {
           <p className="text-xs text-muted-foreground w-full order-last basis-full">
             Bulk import: SKU matched case-insensitive (stored UPPER). Missing{" "}
             <code>taxRate</code> → shop default (5%). Missing <code>taxInclusive</code> → true.
+            Max <strong>500</strong> rows per upload (Supabase/Vercel-safe batches).
           </p>
           <Button variant="outline" className="h-11" onClick={() => downloadTemplate("csv")}>
             CSV Template
@@ -395,7 +396,14 @@ export function ProductsClient() {
                   }
                   if (res.products?.length) await applyProductsToLocalCache(res.products);
                   else await forceFullCatalogSync();
-                  toast.success(`Imported — created ${res.created}, updated ${res.updated}`);
+                  const failed = "failed" in res ? Number(res.failed || 0) : 0;
+                  if (failed > 0) {
+                    toast.message(
+                      `Imported — created ${res.created}, updated ${res.updated}, failed ${failed}`
+                    );
+                  } else {
+                    toast.success(`Imported — created ${res.created}, updated ${res.updated}`);
+                  }
                   setImportOpen(false);
                   reload();
                 })

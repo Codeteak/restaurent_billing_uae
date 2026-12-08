@@ -5,7 +5,8 @@ import { requireRole, requireSession } from "@/lib/auth/session";
 import { settingsSchema } from "@/lib/validation";
 import { sanitizeText, sanitizePhone, sanitizeMultiline } from "@/lib/sanitize";
 import { decimalToNumber } from "@/lib/money";
-import type { ShopSettingsDTO } from "@/lib/types";
+import type { PrintMode, ShopSettingsDTO } from "@/lib/types";
+import type { PrintMode as PrismaPrintMode } from "@prisma/client";
 
 function mapSettings(row: {
   id: string;
@@ -17,7 +18,7 @@ function mapSettings(row: {
   defaultTaxRate: { toString(): string } | number;
   currency: string;
   paperWidth: "MM_58" | "MM_80";
-  printMode: "BLUETOOTH" | "SYSTEM";
+  printMode: "SYSTEM" | "BLUETOOTH" | "USB" | "NETWORK";
 }): ShopSettingsDTO {
   return {
     id: row.id,
@@ -63,11 +64,11 @@ export async function updateShopSettingsAction(input: unknown) {
     shopNameAr: sanitizeText(parsed.data.shopNameAr || "", 120),
     address: sanitizeMultiline(parsed.data.address, 300),
     phone: sanitizePhone(parsed.data.phone),
-    trn: sanitizeText(parsed.data.trn, 30),
+    trn: sanitizeText(parsed.data.trn || "", 30),
     defaultTaxRate: parsed.data.defaultTaxRate,
     currency: "AED" as const,
     paperWidth: parsed.data.paperWidth,
-    printMode: parsed.data.printMode,
+    printMode: parsed.data.printMode as PrintMode as PrismaPrintMode,
   };
 
   const before = await prisma.shopSettings.findUnique({ where: { id: "default" } });

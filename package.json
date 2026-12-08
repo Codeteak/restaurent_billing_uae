@@ -19,7 +19,8 @@
     "db:setup": "prisma db push && tsx prisma/seed.ts",
     "db:verify": "tsx scripts/verify-db.ts",
     "verify:pos": "tsx scripts/verify-pos.ts",
-    "verify:vat": "tsx scripts/verify-vat-and-billing.ts"
+    "verify:vat": "tsx scripts/verify-vat-and-billing.ts",
+    "print:bridge": "node scripts/print-bridge.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -71,6 +72,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/uuid": "^10.0.0",
+    "@types/w3c-web-usb": "^1.0.14",
     "@types/web-bluetooth": "^0.0.22",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9",

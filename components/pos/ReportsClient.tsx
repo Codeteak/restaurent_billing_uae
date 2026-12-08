@@ -84,7 +84,7 @@ export function ReportsClient() {
       settings.shopName,
       settings.shopNameAr,
       "END OF DAY Z-REPORT",
-      `TRN: ${settings.trn}`,
+      ...(settings.trn?.trim() ? [`TRN: ${settings.trn.trim()}`] : []),
       `${formatDubai(new Date(report.range.start))} → ${formatDubai(new Date(report.range.end))}`,
       "--------------------------------",
       `Gross Sales: ${report.kpis.grossSales}`,

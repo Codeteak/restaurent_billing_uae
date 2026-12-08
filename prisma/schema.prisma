@@ -34,8 +34,10 @@ enum PaperWidth {
 }
 
 enum PrintMode {
-  BLUETOOTH
   SYSTEM
+  BLUETOOTH
+  USB
+  NETWORK
 }
 
 enum AuditAction {
@@ -75,7 +77,7 @@ model ShopSettings {
   shopNameAr      String     @default("مطبخ يادرو")
   address         String     @default("Dubai, United Arab Emirates")
   phone           String     @default("+971500000000")
-  trn             String     @default("100000000000003")
+  trn             String     @default("")
   defaultTaxRate  Decimal    @default(5.00) @db.Decimal(5, 2)
   currency        String     @default("AED")
   paperWidth      PaperWidth @default(MM_80)

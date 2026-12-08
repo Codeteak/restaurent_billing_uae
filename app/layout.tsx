@@ -16,6 +16,12 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Yaadro Kitchen POS | UAE",
   description: "Restaurant Point of Sale for UAE — AED billing, VAT invoices, KOT & daily reports",
+  applicationName: "Yaadro POS",
+  authors: [{ name: "Codeteak", url: "https://codeteak.com" }],
+  icons: {
+    icon: [{ url: "/yaadro-icon.png", type: "image/png" }],
+    apple: [{ url: "/yaadro-icon.png", type: "image/png" }],
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

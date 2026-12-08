@@ -7,6 +7,11 @@ const KEY = "uae-pos-printer-prefs";
 export type PrinterLocalPrefs = {
   paperWidth?: PaperWidth;
   printMode?: PrintMode;
+  /** Wi‑Fi / LAN printer IP (ESC/POS port usually 9100) */
+  networkHost?: string;
+  networkPort?: number;
+  /** Local bridge URL on the counter PC */
+  bridgeUrl?: string;
 };
 
 export function loadPrinterPrefs(): PrinterLocalPrefs {

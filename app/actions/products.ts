@@ -166,15 +166,31 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
     return { ok: false as const, error: "No valid rows", preview };
   }
 
+  // Supabase transaction-mode pooler (Vercel) cannot hold long interactive
+  // transactions — P2028 "Transaction not found". Cap + batch without $transaction.
+  const MAX_ROWS = 500;
+  const BATCH_SIZE = 25;
+  if (valid.length > MAX_ROWS) {
+    return {
+      ok: false as const,
+      error: `Too many rows (${valid.length}). Import at most ${MAX_ROWS} per batch.`,
+      preview,
+    };
+  }
+
   const skus = valid.map((v) => v.sku);
   const existing = await prisma.product.findMany({ where: { sku: { in: skus } } });
   const existingMap = new Map(existing.map((e) => [e.sku, e]));
 
-  const result = await prisma.$transaction(async (tx) => {
-    const saved: PosProduct[] = [];
-    let created = 0;
-    let updated = 0;
-    for (const v of valid) {
+  const saved: PosProduct[] = [];
+  let created = 0;
+  let updated = 0;
+
+  for (let i = 0; i < valid.length; i += BATCH_SIZE) {
+    const batch = valid.slice(i, i + BATCH_SIZE);
+    for (let j = 0; j < batch.length; j += 1) {
+      const v = batch[j]!;
+      const rowNo = i + j + 1;
       const data = {
         sku: v.sku,
         name: sanitizeText(v.name, 160),
@@ -186,48 +202,76 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
         isActive: v.isActive,
         description: v.description ? sanitizeMultiline(v.description, 500) : null,
       };
-      const was = existingMap.get(v.sku);
-      const product = await tx.product.upsert({
-        where: { sku: v.sku },
-        create: data,
-        update: {
-          name: data.name,
-          nameAlt: data.nameAlt,
-          category: data.category,
-          price: data.price,
-          taxRate: data.taxRate,
-          taxInclusive: data.taxInclusive,
-          isActive: data.isActive,
-          description: data.description,
-        },
-      });
-      const mapped = mapProduct(product);
-      saved.push(mapped);
-      if (was) {
-        updated += 1;
-        preview.update.push(mapped);
-      } else {
-        created += 1;
-        preview.create.push(mapped);
+      try {
+        const was = existingMap.get(v.sku);
+        const product = await prisma.product.upsert({
+          where: { sku: v.sku },
+          create: data,
+          update: {
+            name: data.name,
+            nameAlt: data.nameAlt,
+            category: data.category,
+            price: data.price,
+            taxRate: data.taxRate,
+            taxInclusive: data.taxInclusive,
+            isActive: data.isActive,
+            description: data.description,
+          },
+        });
+        const mapped = mapProduct(product);
+        saved.push(mapped);
+        if (was) {
+          updated += 1;
+          preview.update.push(mapped);
+        } else {
+          created += 1;
+          preview.create.push(mapped);
+          existingMap.set(v.sku, product);
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Upsert failed";
+        preview.errors.push({
+          row: rowNo,
+          error: message.includes("P2028")
+            ? "Database pool timeout — retry this batch"
+            : message.slice(0, 160),
+        });
       }
     }
-    return { saved, created, updated };
-  });
+    // Brief pause so PgBouncer can recycle connections between batches
+    if (i + BATCH_SIZE < valid.length) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  if (saved.length === 0) {
+    return {
+      ok: false as const,
+      error: "All rows failed to save. Check pooler/DB connection and retry in smaller batches.",
+      preview,
+    };
+  }
 
   await prisma.auditLog.create({
     data: {
       actorId: user.id,
       action: "PRODUCT_BULK_UPSERT",
       entityType: "Product",
-      afterJson: { created: result.created, updated: result.updated },
+      afterJson: {
+        created,
+        updated,
+        failed: preview.errors.length,
+        total: valid.length,
+      },
     },
   });
 
   return {
     ok: true as const,
-    created: result.created,
-    updated: result.updated,
-    products: result.saved,
+    created,
+    updated,
+    failed: preview.errors.length,
+    products: saved,
     preview,
   };
 }
