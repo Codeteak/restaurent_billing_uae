@@ -6,8 +6,7 @@ const MONEY_WIDTH = 10; // e.g. " 99999.99"
 
 function money(value: number | string): string {
   const n = Number(value);
-  const s = (Number.isFinite(n) ? n : 0).toFixed(2);
-  return s.length > MONEY_WIDTH ? s.slice(0, MONEY_WIDTH) : s.padStart(MONEY_WIDTH, " ");
+  return (Number.isFinite(n) ? n : 0).toFixed(2).padStart(MONEY_WIDTH, " ");
 }
 
 function clip(text: string, max: number): string {
@@ -20,11 +19,17 @@ function clip(text: string, max: number): string {
 
 /** Left/right columns that NEVER exceed `width` — right column reserved for prices. */
 export function columns(width: number, left: string, right: string, rightWidth = MONEY_WIDTH): string {
-  const rw = Math.min(rightWidth, width - 2);
+  const r = right.trim();
+  // Amounts are never clipped — the label gives way instead
+  const rw = Math.min(Math.max(rightWidth, r.length), width - 2);
   const lw = Math.max(1, width - rw - 1);
   const L = clip(left, lw).padEnd(lw, " ");
-  const R = clip(right.trim(), rw).padStart(rw, " ");
+  const R = clip(r, rw).padStart(rw, " ");
   return `${L} ${R}`;
+}
+
+function leftRoom(width: number): number {
+  return Math.max(1, width - Math.min(MONEY_WIDTH, width - 2) - 1);
 }
 
 function center(width: number, text: string) {
@@ -67,14 +72,18 @@ function metaLine(width: number, label: string, value: string) {
 }
 
 type ReturnTotals = NonNullable<PrintJob["returnTotals"]>;
-type ReceiptItem = OrderDTO["items"][number];
+/** Invoice line or credit-note line (credit amounts are negative). */
+type ReceiptItem = Pick<
+  OrderDTO["items"][number],
+  "name" | "qty" | "taxRate" | "lineBaseExclTax" | "lineTax" | "lineTotal"
+> & { nameAlt?: string | null };
 
 /**
- * Unit price printed VAT-inclusive (lineTotal / qty) so `qty × unit = line total`
+ * Unit price printed VAT-inclusive (|lineTotal| / qty) so `qty × unit = line total`
  * for both modes; the VAT line below shows the net base and the VAT in the total.
  */
 function lineUnitGross(item: ReceiptItem): string {
-  return (Number(item.lineTotal) / Math.max(1, item.qty)).toFixed(2);
+  return (Math.abs(Number(item.lineTotal)) / Math.max(1, item.qty)).toFixed(2);
 }
 
 function lineVatLabel(item: ReceiptItem): string {
@@ -88,7 +97,14 @@ function itemBlock(width: number, item: ReceiptItem): string[] {
   lines.push(...wrapText(item.name, width));
   if (item.nameAlt) lines.push(...wrapText(item.nameAlt, width));
   lines.push(columns(width, `${item.qty} x ${lineUnitGross(item)}`, money(item.lineTotal)));
-  lines.push(columns(width, `  ${lineVatLabel(item)}`, money(item.lineTax)));
+  const vat = `  ${lineVatLabel(item)}`;
+  if (vat.length <= leftRoom(width)) {
+    lines.push(columns(width, vat, money(item.lineTax)));
+  } else {
+    // Narrow paper: keep the net amount whole on its own line instead of clipping it
+    lines.push(columns(width, `  VAT ${Number(item.taxRate)}%`, money(item.lineTax)));
+    lines.push(`    on net ${Number(item.lineBaseExclTax).toFixed(2)}`);
+  }
   return lines;
 }
 
@@ -228,6 +244,9 @@ export function renderReturnReceipt(
   lines.push(metaLine(w, "Date", formatDubai(totals.returnedAt ? new Date(totals.returnedAt) : new Date())));
   if (totals.reason) lines.push(...wrapText(`Reason: ${totals.reason}`, w));
   lines.push(divider(w));
+  for (const item of totals.lines ?? []) {
+    lines.push(...itemBlock(w, item));
+  }
   if (totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0) {
     lines.push(columns(w, "Packaging", money(totals.packagingGross)));
   }
@@ -291,8 +310,8 @@ function escapeHtml(s: string) {
     .replace(/"/g, "&quot;");
 }
 
-function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): string {
-  const items = order.items
+function itemsHtml(items: ReceiptItem[]): string {
+  return items
     .map(
       (item) => `
       <div class="item">
@@ -309,6 +328,10 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
       </div>`
     )
     .join("");
+}
+
+function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): string {
+  const items = itemsHtml(order.items);
 
   return `
   <div class="receipt">
@@ -372,6 +395,7 @@ function renderReturnReceiptHtml(
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(returnedAt))}</span></div>
     ${totals.reason ? `<div class="small">Reason: ${escapeHtml(totals.reason)}</div>` : ""}
     <hr/>
+    ${itemsHtml(totals.lines ?? [])}
     ${
       totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0
         ? `<div class="row"><span>Packaging</span><span class="amt">${Number(totals.packagingGross).toFixed(2)}</span></div>`

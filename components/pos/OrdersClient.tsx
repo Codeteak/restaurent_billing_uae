@@ -603,6 +603,11 @@ export function OrdersClient() {
                           <div>
                             <div>
                               {i.qty}× {i.name}
+                              {(i.returnedQty || 0) > 0 && (
+                                <span className="ml-1 text-xs font-medium text-amber-700">
+                                  ({i.returnedQty} returned)
+                                </span>
+                              )}
                             </div>
                             {i.nameAlt && (
                               <div className="text-xs text-muted-foreground" dir="rtl">
@@ -918,6 +923,7 @@ export function OrdersClient() {
                                   reason: reason.trim() || "No reason provided",
                                   returnId: res.returnId,
                                   returnedAt: res.order.updatedAt,
+                                  lines: res.returnTotals.lines,
                                 },
                               },
                             ]),

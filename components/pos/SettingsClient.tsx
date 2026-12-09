@@ -68,21 +68,33 @@ export function SettingsClient() {
           />
         </div>
         <div className="grid gap-1">
-          <Label>UAE TRN (15 digits)</Label>
+          <Label>UAE TRN (optional)</Label>
           <Input
             className="h-11"
             inputMode="numeric"
             maxLength={20}
             value={form.trn}
             onChange={(e) => setDraft({ ...form, trn: e.target.value })}
-            placeholder="100xxxxxxxxxxxx"
+            placeholder="Leave blank if not VAT-registered"
           />
-          {!/^\d{15}$/.test((form.trn || "").replace(/[\s-]/g, "")) && (
-            <p className="text-xs text-amber-700">
-              Receipts print as TAX INVOICE — a valid UAE simplified tax invoice must show your
-              15-digit TRN.
-            </p>
-          )}
+          {(() => {
+            const digits = (form.trn || "").replace(/[\s-]/g, "");
+            if (!digits) {
+              return (
+                <p className="text-xs text-muted-foreground">
+                  Blank: TRN is not printed on bills.
+                </p>
+              );
+            }
+            if (!/^\d{15}$/.test(digits)) {
+              return (
+                <p className="text-xs text-amber-700">
+                  TRN must be exactly 15 digits (now {digits.length}).
+                </p>
+              );
+            }
+            return null;
+          })()}
         </div>
         <div className="grid gap-1">
           <Label>Default Tax Rate (%)</Label>

@@ -2,6 +2,17 @@ import type { KotLineDiff, OrderDTO, PaperWidth, PrintMode, ShopSettingsDTO } fr
 
 export type PrintJobKind = "CUSTOMER" | "KOT" | "REVISED_KOT" | "RETURN" | "Z_REPORT";
 
+/** One returned line on a credit note (amounts negative, as stored). */
+export interface ReturnPrintLine {
+  name: string;
+  nameAlt?: string | null;
+  qty: number;
+  taxRate: string;
+  lineBaseExclTax: string;
+  lineTax: string;
+  lineTotal: string;
+}
+
 export interface PrintJob {
   kind: PrintJobKind;
   order?: OrderDTO;
@@ -19,6 +30,7 @@ export interface PrintJob {
     /** Return row id → printed as the credit note number. */
     returnId?: string;
     returnedAt?: string;
+    lines?: ReturnPrintLine[];
   };
   zReportText?: string;
 }

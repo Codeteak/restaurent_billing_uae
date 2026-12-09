@@ -5,6 +5,7 @@ import { requireSession } from "@/lib/auth/session";
 import {
   createOrderSchema,
   editOrderSchema,
+  MAX_BILL_FILS,
   processReturnSchema,
   voidOrderSchema,
   validateCustomerCheckout,
@@ -36,6 +37,7 @@ import {
   returnDelta,
 } from "@/lib/sales/daily-summary";
 import type { KotLineDiff, OrderDTO, OrderListDTO, PaymentMethod } from "@/lib/types";
+import type { ReturnPrintLine } from "@/lib/print/types";
 import { Prisma } from "@prisma/client";
 
 type OrderItemRow = {
@@ -196,6 +198,9 @@ function buildOrderTotals(
     grandTotal: filsToDecimal(totals.grandTotalFils),
   };
 }
+
+const BILL_TOO_LARGE = "Bill total exceeds AED 1,000,000 — split the order";
+const billTooLarge = (grandTotal: Prisma.Decimal) => toFils(Number(grandTotal)) > MAX_BILL_FILS;
 
 type CartLineInput = {
   productId: string;
@@ -419,6 +424,7 @@ export async function createOrderAction(input: unknown) {
     extraChargeLabel: parsed.data.extraChargeLabel,
     chargeTaxRate,
   });
+  if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
   // One instant for both the row and its rollup day (no split across Dubai midnight)
   const createdAt = new Date();
   const dateKey = dubaiDateKey(createdAt);
@@ -535,6 +541,7 @@ export async function editOrderAction(input: unknown) {
     extraChargeLabel: parsed.data.extraChargeLabel,
     chargeTaxRate,
   });
+  if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
   const diffs = computeKotDiffs(
     existing.items.map((i) => ({
       sku: i.sku,
@@ -758,6 +765,8 @@ export async function processReturnAction(input: unknown) {
   type ReturnTxResult = {
     ret: { id: string };
     updated: typeof order;
+    extraChargeLabel: string | null;
+    lines: ReturnPrintLine[];
     subtotalExclTax: number;
     totalTax: number;
     grandTotal: number;
@@ -782,11 +791,19 @@ export async function processReturnAction(input: unknown) {
       if (!locked || locked.status === "VOID" || locked.status === "RETURNED") {
         throw new Error("Cannot return this order");
       }
-      const priorRows = await tx.returnItem.groupBy({
-        by: ["orderItemId"],
-        where: { return: { orderId: order.id } },
-        _sum: { qty: true },
-      });
+      // An edit may have replaced the lines/charges since the unlocked read — price from the locked state
+      const [current, priorRows] = await Promise.all([
+        tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } }),
+        tx.returnItem.groupBy({
+          by: ["orderItemId"],
+          where: { return: { orderId: order.id } },
+          _sum: { qty: true },
+        }),
+      ]);
+      const currentItems = new Map(current.items.map((i) => [i.id, i]));
+      if (requestItems.some((r) => !currentItems.has(r.orderItemId))) {
+        throw new Error("Order changed — reload and try again");
+      }
       const alreadyReturned = new Map(
         priorRows.map((row) => [row.orderItemId, row._sum.qty || 0])
       );
@@ -801,11 +818,12 @@ export async function processReturnAction(input: unknown) {
         lineTotal: Prisma.Decimal;
       }> = [];
 
+      const lines: ReturnPrintLine[] = [];
       let baseFils = 0;
       let taxFils = 0;
       let totalFils = 0;
       for (const r of requestItems) {
-        const oi = itemMap.get(r.orderItemId)!;
+        const oi = currentItems.get(r.orderItemId)!;
         const prior = alreadyReturned.get(oi.id) || 0;
         const remaining = oi.qty - prior;
         if (r.qty > remaining) {
@@ -833,20 +851,29 @@ export async function processReturnAction(input: unknown) {
           lineTax: filsToDecimal(-prop.taxFils),
           lineTotal: filsToDecimal(-prop.totalFils),
         });
+        lines.push({
+          name: oi.name,
+          nameAlt: oi.nameAlt,
+          qty: r.qty,
+          taxRate: decimalToString(oi.taxRate),
+          lineBaseExclTax: fromFils(-prop.baseFils).toFixed(2),
+          lineTax: fromFils(-prop.taxFils).toFixed(2),
+          lineTotal: fromFils(-prop.totalFils).toFixed(2),
+        });
       }
 
-      const fullReturn = order.items.every(
+      const fullReturn = current.items.every(
         (oi) => (alreadyReturned.get(oi.id) || 0) + (requestedQty.get(oi.id) || 0) >= oi.qty
       );
 
       const chargeRefund = fullReturn
         ? {
-            packagingGross: -decimalToNumber(order.packagingGross),
-            packagingBaseExclTax: -decimalToNumber(order.packagingBaseExclTax),
-            packagingTax: -decimalToNumber(order.packagingTax),
-            extraChargeGross: -decimalToNumber(order.extraChargeGross),
-            extraChargeBaseExclTax: -decimalToNumber(order.extraChargeBaseExclTax),
-            extraChargeTax: -decimalToNumber(order.extraChargeTax),
+            packagingGross: -decimalToNumber(current.packagingGross),
+            packagingBaseExclTax: -decimalToNumber(current.packagingBaseExclTax),
+            packagingTax: -decimalToNumber(current.packagingTax),
+            extraChargeGross: -decimalToNumber(current.extraChargeGross),
+            extraChargeBaseExclTax: -decimalToNumber(current.extraChargeBaseExclTax),
+            extraChargeTax: -decimalToNumber(current.extraChargeTax),
           }
         : {
             packagingGross: 0,
@@ -929,6 +956,8 @@ export async function processReturnAction(input: unknown) {
       return {
         ret,
         updated,
+        extraChargeLabel: current.extraChargeLabel,
+        lines,
         subtotalExclTax,
         totalTax,
         grandTotal,
@@ -954,8 +983,9 @@ export async function processReturnAction(input: unknown) {
       grandTotal: Number(result.grandTotal).toFixed(2),
       packagingGross: Number(result.chargeRefund.packagingGross).toFixed(2),
       extraChargeGross: Number(result.chargeRefund.extraChargeGross).toFixed(2),
-      extraChargeLabel: order.extraChargeLabel,
+      extraChargeLabel: result.extraChargeLabel,
       fullReturn: result.fullReturn,
+      lines: result.lines,
     },
     print: { customer: false, kot: false, returnReceipt: false },
   };

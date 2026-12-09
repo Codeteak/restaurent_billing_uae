@@ -357,6 +357,13 @@ export const cartLineSchema = z.object({
 
 const optionalChargeAed = z.coerce.number().min(0).max(500).default(0).transform(roundAed);
 const optionalChargeLabel = z.string().max(60).optional().nullable();
+export const MAX_CART_LINES = 300;
+/** AED 1,000,000 per bill — keeps every order and day inside the DB column limits. */
+export const MAX_BILL_FILS = 100_000_000;
+const cartItems = z
+  .array(cartLineSchema)
+  .min(1)
+  .max(MAX_CART_LINES, `A bill can have at most ${MAX_CART_LINES} lines — split the order`);
 
 export const createOrderSchema = z.object({
   customerName: z.string().max(120).optional().nullable(),
@@ -366,7 +373,7 @@ export const createOrderSchema = z.object({
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
-  items: z.array(cartLineSchema).min(1),
+  items: cartItems,
 });
 
 export const editOrderSchema = z.object({
@@ -378,7 +385,7 @@ export const editOrderSchema = z.object({
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
-  items: z.array(cartLineSchema).min(1),
+  items: cartItems,
 });
 
 export const returnItemSchema = z.object({

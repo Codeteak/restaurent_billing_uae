@@ -204,5 +204,39 @@ describe("UAE FTA simplified tax invoice / credit note", () => {
       expect(text).toMatch(/VAT AED\s+-5\.35/);
       for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(width);
     });
+
+    it(`${paperWidth}: credit note lists each returned line with qty, unit, VAT and refund`, () => {
+      const text = renderReturnReceipt(order, settings, {
+        subtotalExclTax: "-13620.63",
+        totalTax: "-681.21",
+        grandTotal: "-14301.84",
+        lines: [
+          { name: "Mandi Lamb Platter", qty: 3, taxRate: "5.00", lineBaseExclTax: "-3527.31", lineTax: "-176.37", lineTotal: "-3703.68" },
+          { name: "Zero Water", qty: 2, taxRate: "0.00", lineBaseExclTax: "-2.00", lineTax: "0.00", lineTotal: "-2.00" },
+        ],
+      });
+      expect(text).toMatch(/Mandi Lamb Platter/);
+      expect(text).toMatch(/3 x 1234\.56\s+-3703\.68/);
+      expect(text).toMatch(/VAT 5%( on net -3527\.31)?\s+-176\.37/);
+      expect(text).toContain("on net -3527.31");
+      expect(text).toMatch(/VAT 0% \(zero-rated\)\s+0\.00/);
+      expect(text).toMatch(/REFUND AED\s+-14301\.84/);
+      expect(text).not.toContain("…");
+      for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(width);
+    });
+
+    it(`${paperWidth}: blank TRN is omitted from invoice and credit note`, () => {
+      const noTrn = { ...settings, trn: "  " };
+      const invoice = renderCustomerReceipt(exclusiveOrder, noTrn);
+      const credit = renderReturnReceipt(order, noTrn, {
+        subtotalExclTax: "-107.00",
+        totalTax: "-5.35",
+        grandTotal: "-112.35",
+      });
+      for (const text of [invoice, credit]) {
+        expect(text).not.toContain("TRN");
+        expect(text).toContain("Yaadro Kitchen");
+      }
+    });
   }
 });

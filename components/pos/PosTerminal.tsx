@@ -23,6 +23,7 @@ import { printJobsSequential } from "@/lib/print/service";
 import { mergePrintSettings } from "@/lib/print/localPrefs";
 import { CUSTOMER_HELPER, validateCustomerCheckout } from "@/lib/validation";
 import { cn, formatCurrency } from "@/lib/utils";
+import { calcLineTax, fromFils } from "@/lib/tax/vat";
 import { useOrdersStore } from "@/store/useOrdersStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -281,7 +282,13 @@ export function PosTerminal() {
           <p className="text-sm text-muted-foreground text-center py-8">Tap products to add</p>
         )}
         {store.lines.map((line) => {
-          const lineGross = line.unitPrice * line.qty;
+          const tax = calcLineTax({
+            unitPriceAed: line.unitPrice,
+            qty: line.qty,
+            taxRate: line.taxRate,
+            taxInclusive: line.taxInclusive,
+          });
+          const lineGross = fromFils(tax.lineTotalFils);
           return (
             <div
               key={line.key}
@@ -295,7 +302,10 @@ export function PosTerminal() {
                   </div>
                 ) : null}
                 <div className="text-[11px] text-muted-foreground tabular-nums">
-                  {formatCurrency(line.unitPrice)}
+                  {formatCurrency(fromFils(tax.unitBaseFils + tax.unitTaxFils))}
+                  {!line.taxInclusive && line.taxRate > 0 && (
+                    <span> ({formatCurrency(line.unitPrice)} + {line.taxRate}% VAT)</span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
@@ -660,6 +670,9 @@ export function PosTerminal() {
                 </div>
                 <div className="font-semibold text-emerald-800 text-xs sm:text-sm tabular-nums">
                   {formatCurrency(p.price)}
+                  {!p.taxInclusive && p.taxRate > 0 && (
+                    <span className="font-normal text-[10px] text-muted-foreground"> +VAT</span>
+                  )}
                 </div>
               </button>
             ))}
