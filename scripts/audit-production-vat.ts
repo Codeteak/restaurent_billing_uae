@@ -600,7 +600,7 @@ async function auditDailySummary() {
   // Match reports.ts: Asia/Dubai civil day (not UTC+4 literal)
   const [orderDays, returnDays, rollups] = await Promise.all([
     prisma.$queryRaw<DayAgg[]>`
-      SELECT to_char(o."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
@@ -616,7 +616,7 @@ async function auditDailySummary() {
       GROUP BY 1
     `,
     prisma.$queryRaw<RetAgg[]>`
-      SELECT to_char(r."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
              COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,

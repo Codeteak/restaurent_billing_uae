@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sanitizePhone, sanitizeText } from "./sanitize";
+import { roundAed } from "./tax/vat";
 
 export const CUSTOMER_HELPER =
   "Enter either Customer Name or Phone Number to proceed.";
@@ -328,7 +329,11 @@ export const productInputSchema = z.object({
   name: z.string().min(1).max(160),
   nameAlt: z.string().max(160).optional().nullable(),
   category: z.string().min(1).max(80),
-  price: z.coerce.number().positive().max(999999.99),
+  /** Rounded to whole fils here so DB value, form preview and billing agree (e.g. CSV 1.005 → 1.01). */
+  price: z.coerce
+    .number()
+    .transform(roundAed)
+    .pipe(z.number().positive("Price must be at least AED 0.01").max(999999.99)),
   /** Omit to inherit shop `defaultTaxRate` (single + bulk). */
   taxRate: z.preprocess(
     (v) => (v === "" || v === null || v === undefined ? undefined : v),
@@ -350,7 +355,7 @@ export const cartLineSchema = z.object({
   qty: z.number().int().positive().max(999),
 });
 
-const optionalChargeAed = z.coerce.number().min(0).max(500).default(0);
+const optionalChargeAed = z.coerce.number().min(0).max(500).default(0).transform(roundAed);
 const optionalChargeLabel = z.string().max(60).optional().nullable();
 
 export const createOrderSchema = z.object({
@@ -402,7 +407,11 @@ export const settingsSchema = z.object({
   address: z.string().min(1).max(300),
   phone: z.string().min(3).max(30),
   // Optional UAE TRN — empty means omit from receipts / reports
-  trn: z.string().max(30).optional().default(""),
+  /** UAE TRN is exactly 15 digits; blank allowed until the shop is VAT-registered. */
+  trn: z.preprocess(
+    (v) => (v == null ? "" : String(v).replace(/[\s-]/g, "")),
+    z.string().regex(/^(\d{15})?$/, "TRN must be exactly 15 digits")
+  ),
   defaultTaxRate: z.coerce.number().min(0).max(100),
   currency: z.literal("AED").default("AED"),
   paperWidth: z.enum(["MM_58", "MM_80"]),

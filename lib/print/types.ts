@@ -16,6 +16,9 @@ export interface PrintJob {
     extraChargeGross?: string;
     extraChargeLabel?: string | null;
     fullReturn?: boolean;
+    /** Return row id → printed as the credit note number. */
+    returnId?: string;
+    returnedAt?: string;
   };
   zReportText?: string;
 }

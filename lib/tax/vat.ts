@@ -35,8 +35,35 @@ export type OrderTaxTotals = {
   grandTotalFils: number;
 };
 
+/**
+ * AED → fils, half-up away from zero on the decimal value (same as Postgres
+ * NUMERIC(…,2) rounding). `1.005 * 100` is 100.4999… in binary floats, so the
+ * shift is done on the decimal string instead.
+ */
 export function toFils(aed: number): number {
-  return Math.round(Number(aed) * 100);
+  const n = Number(aed);
+  if (!Number.isFinite(n)) return 0;
+  const abs = Math.abs(n);
+  const str = String(abs);
+  const shifted = str.includes("e") ? abs * 100 : Number(`${str}e2`);
+  const fils = Math.round(shifted);
+  return n < 0 ? -fils : fils;
+}
+
+/** Normalise any AED amount to exactly 2 dp (what the DB stores and billing uses). */
+export function roundAed(aed: number): number {
+  return toFils(aed) / 100;
+}
+
+/** Tax rate in basis points (5% → 500) so VAT math stays in integers. */
+function rateBasisPoints(taxRate: number): number {
+  const rate = Number(taxRate) || 0;
+  return rate > 0 ? Math.round(rate * 100) : 0;
+}
+
+/** round-half-up(numerator / denominator) for non-negative integers, no float division. */
+function divHalfUp(numerator: number, denominator: number): number {
+  return Math.floor((2 * numerator + denominator) / (2 * denominator));
 }
 
 export function fromFils(fils: number): number {
@@ -49,9 +76,9 @@ export function formatAedFromFils(fils: number): string {
 
 /** Half-up VAT amount in fils from a taxable base (exclusive path). */
 export function vatFromExclusiveBaseFils(baseFils: number, taxRate: number): number {
-  const rate = Number(taxRate) || 0;
-  if (rate === 0) return 0;
-  return Math.round((baseFils * rate) / 100);
+  const bp = rateBasisPoints(taxRate);
+  if (bp === 0 || baseFils <= 0) return 0;
+  return divHalfUp(baseFils * bp, 10_000);
 }
 
 /**
@@ -59,9 +86,9 @@ export function vatFromExclusiveBaseFils(baseFils: number, taxRate: number): num
  * VAT = round(grossFils * rate / (100 + rate)); Net = gross − VAT
  */
 export function vatFromInclusiveGrossFils(grossFils: number, taxRate: number): number {
-  const rate = Number(taxRate) || 0;
-  if (rate === 0) return 0;
-  return Math.round((grossFils * rate) / (100 + rate));
+  const bp = rateBasisPoints(taxRate);
+  if (bp === 0 || grossFils <= 0) return 0;
+  return divHalfUp(grossFils * bp, 10_000 + bp);
 }
 
 /** Case A inclusive / Case B exclusive — unit then × qty. */
@@ -156,21 +183,29 @@ export function previewUnitPrice(unitPriceAed: number, taxRate: number, taxInclu
 }
 
 /**
- * Proportional return of a frozen line snapshot for `returnQty` units.
- * Refund total and VAT are rounded independently; base is residual so
- * `baseFils + taxFils === totalFils` always (no 1-fil header drift).
+ * Proportional return of a frozen line snapshot for `returnQty` units after
+ * `priorReturnedQty` units were already refunded.
+ *
+ * Amounts are cumulative differences — refund(k) = share(prior + k) − share(prior) —
+ * so any sequence of partial returns sums to exactly the original line base,
+ * VAT and total. Base is residual so `baseFils + taxFils === totalFils`.
  */
 export function proportionalReturnFromSnapshot(input: {
   soldQty: number;
   returnQty: number;
+  priorReturnedQty?: number;
   lineBaseExclTaxAed: number;
   lineTaxAed: number;
   lineTotalAed: number;
 }): { baseFils: number; taxFils: number; totalFils: number } {
   const sold = Math.max(1, Math.floor(input.soldQty));
-  const qty = Math.max(0, Math.min(sold, Math.floor(input.returnQty)));
-  const totalFils = Math.round((toFils(input.lineTotalAed) * qty) / sold);
-  const taxFils = Math.round((toFils(input.lineTaxAed) * qty) / sold);
-  const baseFils = totalFils - taxFils;
-  return { baseFils, taxFils, totalFils };
+  const prior = Math.max(0, Math.min(sold, Math.floor(input.priorReturnedQty ?? 0)));
+  const qty = Math.max(0, Math.min(sold - prior, Math.floor(input.returnQty)));
+  const lineTotalFils = Math.abs(toFils(input.lineTotalAed));
+  const lineTaxFils = Math.abs(toFils(input.lineTaxAed));
+  const share = (fils: number, units: number) =>
+    units >= sold ? fils : divHalfUp(fils * units, sold);
+  const totalFils = share(lineTotalFils, prior + qty) - share(lineTotalFils, prior);
+  const taxFils = share(lineTaxFils, prior + qty) - share(lineTaxFils, prior);
+  return { baseFils: totalFils - taxFils, taxFils, totalFils };
 }

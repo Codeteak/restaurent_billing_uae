@@ -916,6 +916,8 @@ export function OrdersClient() {
                                 returnTotals: {
                                   ...res.returnTotals,
                                   reason: reason.trim() || "No reason provided",
+                                  returnId: res.returnId,
+                                  returnedAt: res.order.updatedAt,
                                 },
                               },
                             ]),

@@ -129,24 +129,94 @@ describe("UAE FTA fils VAT (VATP006-style)", () => {
     expect(totalsReconcile(totals)).toBe(true);
   });
 
-  it("partial returns 1+2 of qty 3 cover full line within 1 fil", () => {
-    const sold = calcLineTax({ unitPriceAed: 21, qty: 3, taxRate: 5, taxInclusive: true });
-    const r1 = proportionalReturnFromSnapshot({
+  it("partial returns 1+2 of qty 3 equal the original line exactly", () => {
+    const sold = calcLineTax({ unitPriceAed: 10, qty: 3, taxRate: 5, taxInclusive: true });
+    const snap = {
       soldQty: 3,
-      returnQty: 1,
       lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
       lineTaxAed: fromFils(sold.lineTaxFils),
       lineTotalAed: fromFils(sold.lineTotalFils),
-    });
-    const r2 = proportionalReturnFromSnapshot({
-      soldQty: 3,
-      returnQty: 2,
-      lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
-      lineTaxAed: fromFils(sold.lineTaxFils),
-      lineTotalAed: fromFils(sold.lineTotalFils),
-    });
-    expect(Math.abs(r1.totalFils + r2.totalFils - sold.lineTotalFils)).toBeLessThanOrEqual(1);
-    expect(Math.abs(r1.taxFils + r2.taxFils - sold.lineTaxFils)).toBeLessThanOrEqual(1);
+    };
+    const r1 = proportionalReturnFromSnapshot({ ...snap, returnQty: 1 });
+    const r2 = proportionalReturnFromSnapshot({ ...snap, returnQty: 2, priorReturnedQty: 1 });
+    expect(r1.totalFils + r2.totalFils).toBe(sold.lineTotalFils);
+    expect(r1.taxFils + r2.taxFils).toBe(sold.lineTaxFils);
+    expect(r1.baseFils + r2.baseFils).toBe(sold.lineBaseExclTaxFils);
+  });
+
+  it("every partial-return sequence sums to the exact line (exhaustive 1..7 units)", () => {
+    const prices = [0.01, 0.99, 1.05, 9.99, 10, 14.75, 19.33, 33.33, 105];
+    const rates = [0, 5, 12.5];
+    for (const unitPriceAed of prices)
+      for (const taxRate of rates)
+        for (const taxInclusive of [true, false])
+          for (let soldQty = 1; soldQty <= 7; soldQty++) {
+            const sold = calcLineTax({ unitPriceAed, qty: soldQty, taxRate, taxInclusive });
+            const snap = {
+              soldQty,
+              lineBaseExclTaxAed: fromFils(sold.lineBaseExclTaxFils),
+              lineTaxAed: fromFils(sold.lineTaxFils),
+              lineTotalAed: fromFils(sold.lineTotalFils),
+            };
+            // returns of 1 unit at a time, and of (1, rest)
+            for (const steps of [Array(soldQty).fill(1), soldQty > 1 ? [1, soldQty - 1] : [1]]) {
+              let prior = 0;
+              const sum = { base: 0, tax: 0, total: 0 };
+              for (const k of steps) {
+                const r = proportionalReturnFromSnapshot({ ...snap, returnQty: k, priorReturnedQty: prior });
+                expect(r.baseFils + r.taxFils).toBe(r.totalFils);
+                expect(r.totalFils).toBeGreaterThanOrEqual(0);
+                sum.base += r.baseFils;
+                sum.tax += r.taxFils;
+                sum.total += r.totalFils;
+                prior += k;
+              }
+              expect(sum).toEqual({
+                base: sold.lineBaseExclTaxFils,
+                tax: sold.lineTaxFils,
+                total: sold.lineTotalFils,
+              });
+            }
+          }
+  });
+
+  it("brief cases: 10.00 incl → VAT 0.48 / base 9.52; 19.33 excl → VAT 0.97 / total 20.30", () => {
+    const inc = calcLineTax({ unitPriceAed: 10, qty: 1, taxRate: 5, taxInclusive: true });
+    expect([inc.unitTaxFils, inc.unitBaseFils, inc.lineTotalFils]).toEqual([48, 952, 1000]);
+    const exc = calcLineTax({ unitPriceAed: 19.33, qty: 1, taxRate: 5, taxInclusive: false });
+    expect([exc.unitTaxFils, exc.unitBaseFils, exc.lineTotalFils]).toEqual([97, 1933, 2030]);
+  });
+
+  it("toFils matches Postgres NUMERIC(…,2) rounding on float-unsafe inputs", () => {
+    expect(toFils(1.005)).toBe(101);
+    expect(toFils(1.015)).toBe(102);
+    expect(toFils(8.345)).toBe(835);
+    expect(toFils(0.285)).toBe(29);
+    expect(toFils(-1.005)).toBe(-101);
+    expect(toFils(1e-7)).toBe(0);
+    expect(toFils(Number.NaN)).toBe(0);
+  });
+
+  it("exact half fil rounds up for decimal rates (integer math, no float drift)", () => {
+    // 100 fils × 12.5% = 12.5 fils → 13
+    expect(calcLineTax({ unitPriceAed: 1, qty: 1, taxRate: 12.5, taxInclusive: false }).unitTaxFils).toBe(13);
+    // 225 fils incl @ 12.5% → 225 × 1250 / 11250 = 25 exactly
+    expect(vatFromInclusiveGrossFils(225, 12.5)).toBe(25);
+    // 0.30 excl @ 5% = 1.5 fils → 2
+    expect(calcLineTax({ unitPriceAed: 0.3, qty: 1, taxRate: 5, taxInclusive: false }).unitTaxFils).toBe(2);
+  });
+
+  it("preview equals billing engine for every price/rate/mode (same fils)", () => {
+    for (const price of [0.01, 1.005, 9.99, 10, 19.33, 105, 999.99])
+      for (const rate of [0, 5, 10, 12.5])
+        for (const incl of [true, false]) {
+          const p = previewUnitPrice(price, rate, incl);
+          const line = calcLineTax({ unitPriceAed: price, qty: 1, taxRate: rate, taxInclusive: incl });
+          expect(toFils(p.baseAed)).toBe(line.unitBaseFils);
+          expect(toFils(p.vatAed)).toBe(line.unitTaxFils);
+          expect(toFils(p.shelfOrReceiptAed)).toBe(line.lineTotalFils);
+          expect(line.unitBaseFils + line.unitTaxFils).toBe(line.lineTotalFils);
+        }
   });
 
   it("odd snapshot partial return keeps base+tax=total identity", () => {

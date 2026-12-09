@@ -127,3 +127,82 @@ describe("receipt layout", () => {
     }
   });
 });
+
+describe("UAE FTA simplified tax invoice / credit note", () => {
+  const exclusiveOrder: OrderDTO = {
+    ...order,
+    items: [
+      {
+        ...order.items[0],
+        name: "Club Sandwich",
+        nameAlt: null,
+        unitPrice: "19.33",
+        taxInclusive: false,
+        qty: 3,
+        lineBaseExclTax: "57.99",
+        lineTax: "2.91",
+        lineTotal: "60.90",
+      },
+      {
+        ...order.items[0],
+        id: "i2",
+        name: "Water",
+        nameAlt: null,
+        unitPrice: "2.00",
+        taxRate: "0",
+        qty: 1,
+        lineBaseExclTax: "2.00",
+        lineTax: "0.00",
+        lineTotal: "2.00",
+      },
+    ],
+  };
+
+  for (const paperWidth of ["MM_58", "MM_80"] as const) {
+    const settings = { ...settings58, paperWidth };
+    const width = paperWidth === "MM_58" ? 32 : 48;
+
+    it(`${paperWidth}: TAX INVOICE heading with all mandatory fields`, () => {
+      const text = renderCustomerReceipt(exclusiveOrder, settings);
+      expect(text).toContain("TAX INVOICE");
+      expect(text).toContain("فاتورة ضريبية");
+      expect(text).not.toMatch(/^\s*BILL\s*$/m);
+      expect(text).toContain("Yaadro Kitchen");
+      expect(text).toContain("مطبخ يادرو");
+      expect(text).toContain("+97145000000");
+      expect(text).toContain("TRN 100000000000003");
+      expect(text).toContain("Invoice #: 20261208-0001");
+      expect(text).toMatch(/Date: \d{2} \w{3} \d{4}, \d{2}:\d{2}/);
+      expect(text).toMatch(/VAT AED\s+5\.35/);
+      expect(text).toMatch(/TOTAL AED\s+112\.35/);
+      for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(width);
+    });
+
+    it(`${paperWidth}: exclusive line shows VAT-inclusive unit, net base and line VAT`, () => {
+      const text = renderCustomerReceipt(exclusiveOrder, settings);
+      // 3 × 20.30 = 60.90 (never "3 x 19.33 … 60.90")
+      expect(text).toMatch(/3 x 20\.30\s+60\.90/);
+      expect(text).not.toContain("3 x 19.33");
+      expect(text).toMatch(/VAT 5% on net 57\.99\s+2\.91/);
+      expect(text).toMatch(/VAT 0% \(zero-rated\)\s+0\.00/);
+    });
+
+    it(`${paperWidth}: return prints TAX CREDIT NOTE with credit note # and original invoice`, () => {
+      const text = renderReturnReceipt(order, settings, {
+        subtotalExclTax: "-107.00",
+        totalTax: "-5.35",
+        grandTotal: "-112.35",
+        returnId: "cmabc123xyz9876",
+        returnedAt: "2026-12-09T20:30:00.000Z",
+      });
+      expect(text).toContain("TAX CREDIT NOTE");
+      expect(text).toContain("إشعار دائن ضريبي");
+      expect(text).toContain("TRN 100000000000003");
+      expect(text).toContain("Credit Note #: CN-3XYZ9876");
+      expect(text).toContain("Orig. Invoice: 20261208-0001");
+      expect(text).toContain("Date: 10 Dec 2026, 00:30");
+      expect(text).toMatch(/VAT AED\s+-5\.35/);
+      for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(width);
+    });
+  }
+});

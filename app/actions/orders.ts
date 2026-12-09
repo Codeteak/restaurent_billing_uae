@@ -15,6 +15,7 @@ import {
   fromFils,
   proportionalReturnFromSnapshot,
   sumOrderTaxWithCharges,
+  toFils,
   totalsReconcile,
 } from "@/lib/tax/vat";
 import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
@@ -302,6 +303,20 @@ async function authorizeEditCartItems(
   return { ok: true, items: merged };
 }
 
+/**
+ * Row-lock the order for the rest of the transaction so concurrent edit / void /
+ * return on the same bill run one at a time (each re-reads state after the lock).
+ */
+async function lockOrderRow(
+  tx: Prisma.TransactionClient,
+  orderId: string
+): Promise<{ status: string; updatedAt: Date } | null> {
+  const rows = await tx.$queryRaw<Array<{ status: string; updatedAt: Date }>>`
+    SELECT status::text AS status, "updatedAt" FROM "Order" WHERE id = ${orderId} FOR UPDATE
+  `;
+  return rows[0] ?? null;
+}
+
 async function returnedQtyByOrderItem(orderId: string): Promise<Map<string, number>> {
   const rows = await prisma.returnItem.groupBy({
     by: ["orderItemId"],
@@ -404,7 +419,9 @@ export async function createOrderAction(input: unknown) {
     extraChargeLabel: parsed.data.extraChargeLabel,
     chargeTaxRate,
   });
-  const dateKey = dubaiDateKey();
+  // One instant for both the row and its rollup day (no split across Dubai midnight)
+  const createdAt = new Date();
+  const dateKey = dubaiDateKey(createdAt);
   const summaryDelta = orderCreateDelta({
     paymentMethod: parsed.data.paymentMethod,
     grandTotal: Number(built.grandTotal),
@@ -428,6 +445,7 @@ export async function createOrderAction(input: unknown) {
       data: {
         orderNumber,
         tokenNumber: counter.lastToken,
+        createdAt,
         status: "COMPLETED",
         paymentMethod: parsed.data.paymentMethod,
         customerName: customer.name ?? null,
@@ -547,11 +565,7 @@ export async function editOrderAction(input: unknown) {
   let updated;
   try {
     updated = await prisma.$transaction(async (tx) => {
-      // Re-check status inside tx to close concurrent edit/void/return races
-      const locked = await tx.order.findUnique({
-        where: { id: existing.id },
-        select: { id: true, status: true, updatedAt: true },
-      });
+      const locked = await lockOrderRow(tx, existing.id);
       if (!locked) throw new Error("Order not found");
       if (
         locked.status === "VOID" ||
@@ -657,7 +671,8 @@ export async function voidOrderAction(input: unknown) {
   let order;
   try {
     order = await prisma.$transaction(async (tx) => {
-      // Re-lock status inside the transaction (blocks concurrent double-void rollup drift)
+      // Row lock, then re-read (blocks concurrent double-void / void-vs-return rollup drift)
+      if (!(await lockOrderRow(tx, existing.id))) throw new Error("Order not found");
       const locked = await tx.order.findUnique({ where: { id: existing.id } });
       if (!locked) throw new Error("Order not found");
       if (locked.status === "VOID") throw new Error("Already voided");
@@ -727,11 +742,15 @@ export async function processReturnAction(input: unknown) {
   }
 
   const itemMap = new Map(order.items.map((i) => [i.id, i]));
+  // Merge repeated lines so the remaining-qty guard sees the full requested qty
+  const requestedQty = new Map<string, number>();
   for (const r of parsed.data.items) {
     if (!itemMap.has(r.orderItemId)) {
       return { ok: false as const, error: "Invalid order item" };
     }
+    requestedQty.set(r.orderItemId, (requestedQty.get(r.orderItemId) || 0) + r.qty);
   }
+  const requestItems = [...requestedQty].map(([orderItemId, qty]) => ({ orderItemId, qty }));
 
   const reasonRaw = sanitizeMultiline(parsed.data.returnReason || "", 500);
   const reason = reasonRaw.trim() || "No reason provided";
@@ -755,9 +774,14 @@ export async function processReturnAction(input: unknown) {
   };
 
   let result: ReturnTxResult;
+  const returnedAt = new Date();
   try {
     result = await prisma.$transaction(async (tx) => {
-      // Re-read returned qtys inside the transaction (closes race)
+      // Lock first so a concurrent return/void can't read the same prior qtys
+      const locked = await lockOrderRow(tx, order.id);
+      if (!locked || locked.status === "VOID" || locked.status === "RETURNED") {
+        throw new Error("Cannot return this order");
+      }
       const priorRows = await tx.returnItem.groupBy({
         by: ["orderItemId"],
         where: { return: { orderId: order.id } },
@@ -777,7 +801,10 @@ export async function processReturnAction(input: unknown) {
         lineTotal: Prisma.Decimal;
       }> = [];
 
-      for (const r of parsed.data.items) {
+      let baseFils = 0;
+      let taxFils = 0;
+      let totalFils = 0;
+      for (const r of requestItems) {
         const oi = itemMap.get(r.orderItemId)!;
         const prior = alreadyReturned.get(oi.id) || 0;
         const remaining = oi.qty - prior;
@@ -789,30 +816,28 @@ export async function processReturnAction(input: unknown) {
         const prop = proportionalReturnFromSnapshot({
           soldQty: oi.qty,
           returnQty: r.qty,
+          priorReturnedQty: prior,
           lineBaseExclTaxAed: decimalToNumber(oi.lineBaseExclTax),
           lineTaxAed: decimalToNumber(oi.lineTax),
           lineTotalAed: decimalToNumber(oi.lineTotal),
         });
+        baseFils += prop.baseFils;
+        taxFils += prop.taxFils;
+        totalFils += prop.totalFils;
         returnRows.push({
           orderItemId: oi.id,
           sku: oi.sku,
           name: oi.name,
           qty: r.qty,
-          lineBaseExclTax: new Prisma.Decimal((-fromFils(prop.baseFils)).toFixed(2)),
-          lineTax: new Prisma.Decimal((-fromFils(prop.taxFils)).toFixed(2)),
-          lineTotal: new Prisma.Decimal((-fromFils(prop.totalFils)).toFixed(2)),
+          lineBaseExclTax: filsToDecimal(-prop.baseFils),
+          lineTax: filsToDecimal(-prop.taxFils),
+          lineTotal: filsToDecimal(-prop.totalFils),
         });
       }
 
-      let subtotalExclTax = returnRows.reduce((s, r) => s + Number(r.lineBaseExclTax), 0);
-      let totalTax = returnRows.reduce((s, r) => s + Number(r.lineTax), 0);
-      let grandTotal = returnRows.reduce((s, r) => s + Number(r.lineTotal), 0);
-
-      const fullReturn = order.items.every((oi) => {
-        const prior = alreadyReturned.get(oi.id) || 0;
-        const req = parsed.data.items.find((x) => x.orderItemId === oi.id);
-        return prior + (req?.qty || 0) >= oi.qty;
-      });
+      const fullReturn = order.items.every(
+        (oi) => (alreadyReturned.get(oi.id) || 0) + (requestedQty.get(oi.id) || 0) >= oi.qty
+      );
 
       const chargeRefund = fullReturn
         ? {
@@ -833,15 +858,19 @@ export async function processReturnAction(input: unknown) {
           };
 
       if (fullReturn) {
-        subtotalExclTax +=
-          chargeRefund.packagingBaseExclTax + chargeRefund.extraChargeBaseExclTax;
-        totalTax += chargeRefund.packagingTax + chargeRefund.extraChargeTax;
-        grandTotal += chargeRefund.packagingGross + chargeRefund.extraChargeGross;
+        baseFils -= toFils(chargeRefund.packagingBaseExclTax) + toFils(chargeRefund.extraChargeBaseExclTax);
+        taxFils -= toFils(chargeRefund.packagingTax) + toFils(chargeRefund.extraChargeTax);
+        totalFils -= toFils(chargeRefund.packagingGross) + toFils(chargeRefund.extraChargeGross);
       }
+      // Return header rows are stored negative
+      const subtotalExclTax = fromFils(-baseFils);
+      const totalTax = fromFils(-taxFils);
+      const grandTotal = fromFils(-totalFils);
 
       const ret = await tx.return.create({
         data: {
           orderId: order.id,
+          createdAt: returnedAt,
           returnReason: reason,
           packagingGross: chargeRefund.packagingGross,
           packagingBaseExclTax: chargeRefund.packagingBaseExclTax,
@@ -880,7 +909,7 @@ export async function processReturnAction(input: unknown) {
 
       await applyDailySummaryDelta(
         tx,
-        dubaiDateKey(new Date()),
+        dubaiDateKey(returnedAt),
         returnDelta({
           grandTotal,
           totalTax,
@@ -893,7 +922,7 @@ export async function processReturnAction(input: unknown) {
 
       // Fold final returned qtys into tx result (avoids post-tx groupBy RTT)
       const returnedMap = new Map(alreadyReturned);
-      for (const r of parsed.data.items) {
+      for (const r of requestItems) {
         returnedMap.set(r.orderItemId, (returnedMap.get(r.orderItemId) || 0) + r.qty);
       }
 

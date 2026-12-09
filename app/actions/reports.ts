@@ -96,6 +96,7 @@ type SkuAggRow = {
   gross: unknown;
   vat: unknown;
   net: unknown;
+  gross_denom: unknown;
 };
 
 type SlowRow = {
@@ -237,7 +238,22 @@ export async function recalculateSalesSummaryAction(input: {
 }) {
   await requireRole(["ADMIN"]);
   const { start, end } = parseReportInput(input);
+  const fromKey = dubaiDateKey(start);
+  const toKey = dubaiDateKey(end);
+  const days = await prisma.$transaction(
+    (tx) => rebuildDailySummary(tx, start, end, fromKey, toKey),
+    { timeout: 30_000 }
+  );
+  return { ok: true as const, days, fromKey, toKey };
+}
 
+async function rebuildDailySummary(
+  tx: Prisma.TransactionClient,
+  start: Date,
+  end: Date,
+  fromKey: string,
+  toKey: string
+): Promise<number> {
   type DayAgg = {
     date_key: string;
     total_orders: number | bigint;
@@ -264,9 +280,11 @@ export async function recalculateSalesSummaryAction(input: {
     extra_v_fils: number | bigint;
   };
 
-  const [orderDays, returnDays] = await Promise.all([
-    prisma.$queryRaw<DayAgg[]>`
-      SELECT to_char(o."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+  // EXCLUSIVE lock: concurrent order/return deltas wait, so a sale can't land between
+  // the aggregate read and the overwrite (it applies on top after commit instead).
+  await tx.$executeRaw`LOCK TABLE "DailySalesSummary" IN EXCLUSIVE MODE`;
+  const orderDays = await tx.$queryRaw<DayAgg[]>`
+      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
@@ -282,9 +300,9 @@ export async function recalculateSalesSummaryAction(input: {
       WHERE o."createdAt" >= ${start}
         AND o."createdAt" <= ${end}
       GROUP BY 1
-    `,
-    prisma.$queryRaw<RetDayAgg[]>`
-      SELECT to_char(r."createdAt" AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+  `;
+  const returnDays = await tx.$queryRaw<RetDayAgg[]>`
+      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
              COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,
@@ -298,8 +316,7 @@ export async function recalculateSalesSummaryAction(input: {
         AND r."createdAt" <= ${end}
         AND o.status <> 'VOID'
       GROUP BY 1
-    `,
-  ]);
+  `;
 
   const byKey = new Map<
     string,
@@ -368,6 +385,12 @@ export async function recalculateSalesSummaryAction(input: {
   }
 
   const rows = [...byKey.entries()];
+  // Days with no remaining activity must not keep stale totals
+  await tx.$executeRaw`
+    DELETE FROM "DailySalesSummary"
+    WHERE "dateKey" >= ${fromKey} AND "dateKey" <= ${toKey}
+      AND NOT ("dateKey" = ANY(${rows.map(([k]) => k)}::text[]))
+  `;
   if (rows.length > 0) {
     const values = rows.map(
       ([dateKey, v]) =>
@@ -382,7 +405,7 @@ export async function recalculateSalesSummaryAction(input: {
           NOW()
         )`
     );
-    await prisma.$executeRaw`
+    await tx.$executeRaw`
       INSERT INTO "DailySalesSummary" (
         "dateKey",
         "totalOrders", "cardOrders", "cashOrders",
@@ -412,13 +435,7 @@ export async function recalculateSalesSummaryAction(input: {
         "updatedAt" = NOW()
     `;
   }
-
-  return {
-    ok: true as const,
-    days: rows.length,
-    fromKey: dubaiDateKey(start),
-    toKey: dubaiDateKey(end),
-  };
+  return rows.length;
 }
 
 /**
@@ -470,7 +487,9 @@ export async function getProductAnalyticsAction(input: {
              (COALESCE(s.units, 0) - COALESCE(t.units, 0))::int AS units,
              (COALESCE(s.gross, 0) + COALESCE(t.gross, 0)) AS gross,
              (COALESCE(s.vat, 0) + COALESCE(t.vat, 0)) AS vat,
-             (COALESCE(s.net, 0) + COALESCE(t.net, 0)) AS net
+             (COALESCE(s.net, 0) + COALESCE(t.net, 0)) AS net,
+             -- Window runs before LIMIT: share % is of all SKUs, not just the top page
+             SUM(GREATEST(COALESCE(s.gross, 0) + COALESCE(t.gross, 0), 0)) OVER () AS gross_denom
       FROM sold s
       FULL OUTER JOIN ret t ON t.sku = s.sku
       LEFT JOIN "Product" p ON p.sku = COALESCE(s.sku, t.sku)
@@ -508,7 +527,7 @@ export async function getProductAnalyticsAction(input: {
     net: num(p.net),
   }));
 
-  const itemGrossDenom = productRows.reduce((s, p) => s + Math.max(0, p.gross), 0);
+  const itemGrossDenom = num(skuRows[0]?.gross_denom);
   const products = productRows.map((p) => ({
     ...p,
     sharePct: itemGrossDenom > 0 ? (Math.max(0, p.gross) / itemGrossDenom) * 100 : 0,

@@ -11,7 +11,7 @@ function money(value: number | string): string {
 }
 
 function clip(text: string, max: number): string {
-  const t = (text || "").trim();
+  const t = (text || "").trimEnd();
   if (max <= 0) return "";
   if (t.length <= max) return t;
   if (max <= 1) return t.slice(0, max);
@@ -55,26 +55,51 @@ function wrapText(text: string, width: number): string[] {
   return out;
 }
 
+/** Pad every line to the paper width; only over-long lines are clipped (keeps centering/indent). */
+function finishLines(lines: string[], width: number): string {
+  return lines.map((l) => (l.length > width ? clip(l, width) : l).padEnd(width, " ")).join("\n");
+}
+
 function metaLine(width: number, label: string, value: string) {
   const prefix = `${label}: `;
   const room = Math.max(1, width - prefix.length);
   return `${prefix}${clip(value, room)}`;
 }
 
-function itemBlock(
-  width: number,
-  name: string,
-  nameAlt: string | null | undefined,
-  qty: number,
-  unitPrice: number | string,
-  lineTotal: number | string
-): string[] {
+type ReturnTotals = NonNullable<PrintJob["returnTotals"]>;
+type ReceiptItem = OrderDTO["items"][number];
+
+/**
+ * Unit price printed VAT-inclusive (lineTotal / qty) so `qty × unit = line total`
+ * for both modes; the VAT line below shows the net base and the VAT in the total.
+ */
+function lineUnitGross(item: ReceiptItem): string {
+  return (Number(item.lineTotal) / Math.max(1, item.qty)).toFixed(2);
+}
+
+function lineVatLabel(item: ReceiptItem): string {
+  const rate = Number(item.taxRate);
+  if (!(rate > 0)) return "VAT 0% (zero-rated)";
+  return `VAT ${rate}% on net ${Number(item.lineBaseExclTax).toFixed(2)}`;
+}
+
+function itemBlock(width: number, item: ReceiptItem): string[] {
   const lines: string[] = [];
-  lines.push(...wrapText(name, width));
-  if (nameAlt) lines.push(...wrapText(nameAlt, width));
-  const left = `${qty} x ${Number(unitPrice).toFixed(2)}`;
-  lines.push(columns(width, left, money(lineTotal)));
+  lines.push(...wrapText(item.name, width));
+  if (item.nameAlt) lines.push(...wrapText(item.nameAlt, width));
+  lines.push(columns(width, `${item.qty} x ${lineUnitGross(item)}`, money(item.lineTotal)));
+  lines.push(columns(width, `  ${lineVatLabel(item)}`, money(item.lineTax)));
   return lines;
+}
+
+export const TAX_INVOICE_TITLE = "TAX INVOICE";
+export const TAX_INVOICE_TITLE_AR = "فاتورة ضريبية";
+export const CREDIT_NOTE_TITLE = "TAX CREDIT NOTE";
+export const CREDIT_NOTE_TITLE_AR = "إشعار دائن ضريبي";
+
+/** Short, stable credit note reference from the Return id. */
+export function creditNoteNumber(returnId: string | undefined): string | null {
+  return returnId ? `CN-${returnId.slice(-8).toUpperCase()}` : null;
 }
 
 export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO): string {
@@ -84,15 +109,16 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
 
   lines.push(center(w, settings.shopName));
   if (settings.shopNameAr) lines.push(center(w, settings.shopNameAr));
-  lines.push(center(w, "BILL"));
   if (settings.address) {
     for (const part of wrapText(settings.address, w)) lines.push(center(w, part));
   }
   if (settings.phone) lines.push(center(w, settings.phone));
   if (settings.trn?.trim()) lines.push(center(w, `TRN ${settings.trn.trim()}`));
+  lines.push(center(w, TAX_INVOICE_TITLE));
+  lines.push(center(w, TAX_INVOICE_TITLE_AR));
   lines.push(divider(w));
 
-  lines.push(metaLine(w, "Bill", order.orderNumber));
+  lines.push(metaLine(w, "Invoice #", order.orderNumber));
   lines.push(metaLine(w, "Token", String(order.tokenNumber)));
   lines.push(metaLine(w, "Date", formatDubai(new Date(order.createdAt))));
   if (order.customerName) lines.push(metaLine(w, "Customer", order.customerName));
@@ -101,31 +127,31 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   lines.push(divider(w));
 
   for (const item of order.items) {
-    lines.push(
-      ...itemBlock(w, item.name, item.nameAlt, item.qty, item.unitPrice, item.lineTotal)
-    );
+    lines.push(...itemBlock(w, item));
   }
 
   if (Number(order.packagingGross) > 0) {
     lines.push(columns(w, "Packaging", money(order.packagingGross)));
+    lines.push(columns(w, "  VAT incl.", money(order.packagingTax)));
   }
   if (Number(order.extraChargeGross) > 0) {
     const label = (order.extraChargeLabel || "Extra charge").trim() || "Extra charge";
     lines.push(columns(w, clip(label, Math.max(8, w - 10)), money(order.extraChargeGross)));
+    lines.push(columns(w, "  VAT incl.", money(order.extraChargeTax)));
   }
 
   lines.push(divider(w));
   lines.push(
     columns(w, narrow ? "Subtotal excl." : "Subtotal (Excl VAT)", money(order.subtotalExclTax))
   );
-  lines.push(columns(w, "VAT", money(order.totalTax)));
+  lines.push(columns(w, narrow ? "VAT AED" : "Total VAT AED", money(order.totalTax)));
   lines.push(columns(w, narrow ? "TOTAL AED" : "GRAND TOTAL AED", money(order.grandTotal)));
   lines.push(divider(w));
   lines.push(center(w, "Thank you / شكراً"));
   lines.push(center(w, "Powered by Codeteak"));
   lines.push("");
   lines.push("");
-  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
+  return finishLines(lines, w);
 }
 
 export function renderKot(
@@ -175,31 +201,31 @@ export function renderKot(
   lines.push(divider(w, "="));
   lines.push("");
   lines.push("");
-  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
+  return finishLines(lines, w);
 }
 
 export function renderReturnReceipt(
   order: OrderDTO,
   settings: ShopSettingsDTO,
-  totals: {
-    subtotalExclTax: string;
-    totalTax: string;
-    grandTotal: string;
-    reason?: string;
-    packagingGross?: string;
-    extraChargeGross?: string;
-    extraChargeLabel?: string | null;
-  }
+  totals: ReturnTotals
 ): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
   const narrow = settings.paperWidth === "MM_58";
   const lines: string[] = [];
   lines.push(center(w, settings.shopName));
-  lines.push(center(w, "RETURN / REFUND"));
+  if (settings.shopNameAr) lines.push(center(w, settings.shopNameAr));
+  if (settings.address) {
+    for (const part of wrapText(settings.address, w)) lines.push(center(w, part));
+  }
+  if (settings.phone) lines.push(center(w, settings.phone));
   if (settings.trn?.trim()) lines.push(center(w, `TRN ${settings.trn.trim()}`));
+  lines.push(center(w, CREDIT_NOTE_TITLE));
+  lines.push(center(w, CREDIT_NOTE_TITLE_AR));
   lines.push(divider(w));
-  lines.push(metaLine(w, "Order", order.orderNumber));
-  lines.push(metaLine(w, "Date", formatDubai(new Date())));
+  const cn = creditNoteNumber(totals.returnId);
+  if (cn) lines.push(metaLine(w, "Credit Note #", cn));
+  lines.push(metaLine(w, "Orig. Invoice", order.orderNumber));
+  lines.push(metaLine(w, "Date", formatDubai(totals.returnedAt ? new Date(totals.returnedAt) : new Date())));
   if (totals.reason) lines.push(...wrapText(`Reason: ${totals.reason}`, w));
   lines.push(divider(w));
   if (totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0) {
@@ -210,11 +236,11 @@ export function renderReturnReceipt(
     lines.push(columns(w, clip(label, Math.max(8, w - 10)), money(totals.extraChargeGross)));
   }
   lines.push(columns(w, narrow ? "Net excl." : "Net (Excl VAT)", money(totals.subtotalExclTax)));
-  lines.push(columns(w, "VAT", money(totals.totalTax)));
+  lines.push(columns(w, narrow ? "VAT AED" : "Total VAT AED", money(totals.totalTax)));
   lines.push(columns(w, "REFUND AED", money(totals.grandTotal)));
   lines.push(divider(w));
   lines.push("");
-  return lines.map((l) => clip(l, w).padEnd(w, " ").slice(0, w)).join("\n");
+  return finishLines(lines, w);
 }
 
 export function renderPrintJob(job: PrintJob): string {
@@ -273,8 +299,12 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
         <div class="item-name">${escapeHtml(item.name)}</div>
         ${item.nameAlt ? `<div class="item-alt" dir="rtl">${escapeHtml(item.nameAlt)}</div>` : ""}
         <div class="row">
-          <span class="muted">${item.qty}&nbsp;×&nbsp;${Number(item.unitPrice).toFixed(2)}</span>
+          <span class="muted">${item.qty}&nbsp;×&nbsp;${lineUnitGross(item)}</span>
           <span class="amt">${Number(item.lineTotal).toFixed(2)}</span>
+        </div>
+        <div class="row small muted">
+          <span>${escapeHtml(lineVatLabel(item))}</span>
+          <span class="amt">${Number(item.lineTax).toFixed(2)}</span>
         </div>
       </div>`
     )
@@ -284,12 +314,13 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
   <div class="receipt">
     <div class="center bold">${escapeHtml(settings.shopName)}</div>
     ${settings.shopNameAr ? `<div class="center" dir="rtl">${escapeHtml(settings.shopNameAr)}</div>` : ""}
-    <div class="center title">BILL</div>
     ${settings.address ? `<div class="center small">${escapeHtml(settings.address)}</div>` : ""}
     ${settings.phone ? `<div class="center small">${escapeHtml(settings.phone)}</div>` : ""}
     ${settings.trn?.trim() ? `<div class="center small">TRN ${escapeHtml(settings.trn.trim())}</div>` : ""}
+    <div class="center title">${TAX_INVOICE_TITLE}</div>
+    <div class="center" dir="rtl">${TAX_INVOICE_TITLE_AR}</div>
     <hr/>
-    <div class="row"><span>Bill</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
+    <div class="row"><span>Invoice #</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
     <div class="row"><span>Token</span><span>${order.tokenNumber}</span></div>
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date(order.createdAt)))}</span></div>
     ${order.customerName ? `<div class="row"><span>Customer</span><span>${escapeHtml(order.customerName)}</span></div>` : ""}
@@ -299,18 +330,20 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     ${items}
     ${
       Number(order.packagingGross) > 0
-        ? `<div class="row"><span>Packaging</span><span class="amt">${Number(order.packagingGross).toFixed(2)}</span></div>`
+        ? `<div class="row"><span>Packaging</span><span class="amt">${Number(order.packagingGross).toFixed(2)}</span></div>
+           <div class="row small muted"><span>VAT incl.</span><span class="amt">${Number(order.packagingTax).toFixed(2)}</span></div>`
         : ""
     }
     ${
       Number(order.extraChargeGross) > 0
-        ? `<div class="row"><span>${escapeHtml(order.extraChargeLabel || "Extra charge")}</span><span class="amt">${Number(order.extraChargeGross).toFixed(2)}</span></div>`
+        ? `<div class="row"><span>${escapeHtml(order.extraChargeLabel || "Extra charge")}</span><span class="amt">${Number(order.extraChargeGross).toFixed(2)}</span></div>
+           <div class="row small muted"><span>VAT incl.</span><span class="amt">${Number(order.extraChargeTax).toFixed(2)}</span></div>`
         : ""
     }
     <hr/>
     <div class="row"><span>Subtotal excl. VAT</span><span class="amt">${Number(order.subtotalExclTax).toFixed(2)}</span></div>
-    <div class="row"><span>VAT</span><span class="amt">${Number(order.totalTax).toFixed(2)}</span></div>
-    <div class="row total"><span>TOTAL AED</span><span class="amt">${Number(order.grandTotal).toFixed(2)}</span></div>
+    <div class="row"><span>Total VAT AED</span><span class="amt">${Number(order.totalTax).toFixed(2)}</span></div>
+    <div class="row total"><span>GRAND TOTAL AED</span><span class="amt">${Number(order.grandTotal).toFixed(2)}</span></div>
     <hr/>
     <div class="center small">Thank you / شكراً</div>
     <div class="center small">Powered by Codeteak</div>
@@ -320,24 +353,23 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
 function renderReturnReceiptHtml(
   order: OrderDTO,
   settings: ShopSettingsDTO,
-  totals: {
-    subtotalExclTax: string;
-    totalTax: string;
-    grandTotal: string;
-    reason?: string;
-    packagingGross?: string;
-    extraChargeGross?: string;
-    extraChargeLabel?: string | null;
-  }
+  totals: ReturnTotals
 ): string {
+  const cn = creditNoteNumber(totals.returnId);
+  const returnedAt = totals.returnedAt ? new Date(totals.returnedAt) : new Date();
   return `
   <div class="receipt">
     <div class="center bold">${escapeHtml(settings.shopName)}</div>
-    <div class="center title">RETURN / REFUND</div>
+    ${settings.shopNameAr ? `<div class="center" dir="rtl">${escapeHtml(settings.shopNameAr)}</div>` : ""}
+    ${settings.address ? `<div class="center small">${escapeHtml(settings.address)}</div>` : ""}
+    ${settings.phone ? `<div class="center small">${escapeHtml(settings.phone)}</div>` : ""}
     ${settings.trn?.trim() ? `<div class="center small">TRN ${escapeHtml(settings.trn.trim())}</div>` : ""}
+    <div class="center title">${CREDIT_NOTE_TITLE}</div>
+    <div class="center" dir="rtl">${CREDIT_NOTE_TITLE_AR}</div>
     <hr/>
-    <div class="row"><span>Order</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
-    <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date()))}</span></div>
+    ${cn ? `<div class="row"><span>Credit Note #</span><span class="mono">${escapeHtml(cn)}</span></div>` : ""}
+    <div class="row"><span>Orig. Invoice</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
+    <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(returnedAt))}</span></div>
     ${totals.reason ? `<div class="small">Reason: ${escapeHtml(totals.reason)}</div>` : ""}
     <hr/>
     ${
@@ -351,7 +383,7 @@ function renderReturnReceiptHtml(
         : ""
     }
     <div class="row"><span>Net excl. VAT</span><span class="amt">${escapeHtml(Number(totals.subtotalExclTax).toFixed(2))}</span></div>
-    <div class="row"><span>VAT</span><span class="amt">${escapeHtml(Number(totals.totalTax).toFixed(2))}</span></div>
+    <div class="row"><span>Total VAT AED</span><span class="amt">${escapeHtml(Number(totals.totalTax).toFixed(2))}</span></div>
     <div class="row total"><span>REFUND AED</span><span class="amt">${escapeHtml(Number(totals.grandTotal).toFixed(2))}</span></div>
     <hr/>
   </div>`;

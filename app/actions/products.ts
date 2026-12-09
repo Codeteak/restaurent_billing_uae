@@ -12,6 +12,7 @@ import {
   sanitizeMultiline,
 } from "@/lib/sanitize";
 import { decimalToNumber } from "@/lib/money";
+import { roundAed } from "@/lib/tax/vat";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import type { PosProduct } from "@/lib/types";
 import { Prisma } from "@prisma/client";
@@ -189,10 +190,11 @@ export async function quickPatchProductAction(input: {
   if (!input.id) return { ok: false as const, error: "Missing product id" };
   const data: Prisma.ProductUpdateInput = {};
   if (typeof input.price === "number") {
-    if (!Number.isFinite(input.price) || input.price <= 0 || input.price > 100_000) {
+    const price = roundAed(input.price);
+    if (!Number.isFinite(price) || price <= 0 || price > 100_000) {
       return { ok: false as const, error: "Invalid price" };
     }
-    data.price = input.price;
+    data.price = price;
   }
   if (typeof input.isActive === "boolean") {
     data.isActive = input.isActive;
