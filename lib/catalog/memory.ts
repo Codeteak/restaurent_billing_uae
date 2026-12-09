@@ -2,11 +2,16 @@
 
 import type { PosProduct } from "@/lib/types";
 import { posDb } from "@/lib/db";
-import { syncProductsAction } from "@/app/actions/products";
+import { getJson } from "@/lib/api/client";
 
 const SYNC_THROTTLE_MS = 60_000;
 
+type SyncPage = { products: PosProduct[]; serverTime: string; nextCursor: string | null };
+
 let memoryProducts: PosProduct[] = [];
+/** Active + inactive, admin sort — lets /products paint synchronously on revisit. */
+let adminSnapshot: PosProduct[] | null = null;
+let syncInflight: Promise<{ count: number; skipped?: boolean }> | null = null;
 const byId = new Map<string, PosProduct>();
 const listeners = new Set<() => void>();
 
@@ -66,10 +71,19 @@ export function getProductById(id: string) {
   return byId.get(id);
 }
 
+function adminSort(list: PosProduct[]): PosProduct[] {
+  return list.slice().sort((a, b) => {
+    const c = a.category.localeCompare(b.category);
+    if (c !== 0) return c;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 function rebuildMemory(list: PosProduct[]) {
   memoryProducts = list.filter((p) => p.isActive).sort((a, b) => a.name.localeCompare(b.name));
   byId.clear();
   for (const p of memoryProducts) byId.set(p.id, p);
+  adminSnapshot = adminSort(list);
   emit();
 }
 
@@ -79,15 +93,17 @@ export async function hydrateCatalogFromDexie() {
   rebuildMemory(all);
 }
 
+/** Synchronous admin list from memory (null until first IndexedDB read this session). */
+export function getAdminCatalogSnapshot(): PosProduct[] | null {
+  return adminSnapshot;
+}
+
 /** Admin catalog: active + inactive, sorted for management UI (instant from IndexedDB). */
 export async function loadAdminCatalogFromDexie(): Promise<PosProduct[]> {
   if (!posDb) return [];
   const all = await posDb.products.toArray();
-  return all.sort((a, b) => {
-    const c = a.category.localeCompare(b.category);
-    if (c !== 0) return c;
-    return a.name.localeCompare(b.name);
-  });
+  adminSnapshot = adminSort(all);
+  return adminSnapshot;
 }
 
 export function filterAdminCatalog(
@@ -112,7 +128,23 @@ export function filterAdminCatalog(
  * Chunked incremental sync. Skips network if last sync &lt; 60s (Dexie already hydrated).
  * Emits catalog + sync progress after each page so POS can paint progressively.
  */
-export async function syncCatalogFromServer(opts?: {
+export function syncCatalogFromServer(opts?: {
+  force?: boolean;
+}): Promise<{ count: number; skipped?: boolean }> {
+  // POS and /products both trigger sync — share one in-flight run; forced runs queue behind it
+  if (syncInflight && !opts?.force) return syncInflight;
+  const prior = syncInflight ?? Promise.resolve({ count: 0 });
+  const run = prior
+    .catch(() => ({ count: 0 }))
+    .then(() => runCatalogSync(opts))
+    .finally(() => {
+      if (syncInflight === run) syncInflight = null;
+    });
+  syncInflight = run;
+  return run;
+}
+
+async function runCatalogSync(opts?: {
   force?: boolean;
 }): Promise<{ count: number; skipped?: boolean }> {
   if (!posDb) return { count: 0 };
@@ -147,10 +179,11 @@ export async function syncCatalogFromServer(opts?: {
 
   try {
     for (;;) {
-      const page = await syncProductsAction({
-        sinceIso: since,
-        cursor,
-      });
+      const page: SyncPage = await getJson<SyncPage>(
+        "/api/products",
+        { since, cursor },
+        { fresh: true }
+      );
       serverTime = page.serverTime;
       pages += 1;
 

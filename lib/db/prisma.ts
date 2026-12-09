@@ -18,5 +18,19 @@ export const prisma =
     },
   });
 
+const firstInit = !globalForPrisma.prisma;
+
 // Always reuse across warm serverless invocations (not only in development).
 globalForPrisma.prisma = prisma;
+
+// Start the TCP/TLS + pooler handshake at cold start so it overlaps request parsing / JWT verify.
+// Skipped during `next build` (no DB needed to collect page data).
+if (
+  firstInit &&
+  process.env.DATABASE_URL &&
+  process.env.NEXT_PHASE !== "phase-production-build"
+) {
+  void prisma.$connect().catch(() => {
+    // First query will retry and surface the real error
+  });
+}

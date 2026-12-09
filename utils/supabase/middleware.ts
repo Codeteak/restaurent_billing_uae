@@ -15,7 +15,9 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
-  if (!supabaseUrl || !supabaseKey) {
+  // POS auth is jose cookies; only touch Supabase Auth when a Supabase session cookie exists
+  const hasSupabaseSession = request.cookies.getAll().some((c) => c.name.startsWith("sb-"));
+  if (!supabaseUrl || !supabaseKey || !hasSupabaseSession) {
     return supabaseResponse;
   }
 

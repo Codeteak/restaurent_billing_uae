@@ -106,3 +106,4 @@ $RECYCLE.BIN/
 *.sqlite3
 *.db
 *.log
+.env*

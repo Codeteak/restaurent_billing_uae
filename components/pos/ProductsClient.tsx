@@ -12,6 +12,7 @@ import {
   applyProductsToLocalCache,
   filterAdminCatalog,
   forceFullCatalogSync,
+  getAdminCatalogSnapshot,
   loadAdminCatalogFromDexie,
   syncCatalogFromServer,
 } from "@/lib/catalog/memory";
@@ -49,12 +50,15 @@ const emptyForm = (settings?: ShopSettingsDTO | null) => ({
 
 export function ProductsClient() {
   const { settings } = useShopSettings();
-  const [allProducts, setAllProducts] = useState<PosProduct[]>([]);
+  // Revisits paint from the in-memory catalog synchronously; IndexedDB + delta sync follow
+  const [allProducts, setAllProducts] = useState<PosProduct[]>(
+    () => getAdminCatalogSnapshot() ?? []
+  );
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [activeFilter, setActiveFilter] = useState<"all" | "active" | "inactive">("all");
   const [page, setPage] = useState(1);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydrated, setHydrated] = useState(() => getAdminCatalogSnapshot() !== null);
   const [syncing, setSyncing] = useState(false);
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);

@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { processReturnAction, voidOrderAction } from "@/app/actions/orders";
+import { getJson } from "@/lib/api/client";
 import {
-  getOrderAction,
-  listOrdersAction,
-  processReturnAction,
-  voidOrderAction,
-} from "@/app/actions/orders";
+  getCachedOrdersList,
+  ordersListKey,
+  setCachedOrdersList,
+} from "@/lib/orders/list-cache";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
 import type { OrderDTO, OrderListDTO } from "@/lib/types";
@@ -32,8 +33,10 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ListSkeleton } from "@/components/pos/PageSkeleton";
 import {
+  fetchOrderDetail,
   getCachedOrderDetail,
   invalidateCachedOrderDetail,
+  prefetchOrderDetail,
   setCachedOrderDetail,
 } from "@/lib/orders/detail-cache";
 import { useOrdersStore } from "@/store/useOrdersStore";
@@ -92,16 +95,26 @@ function rangeForPreset(preset: DatePreset): { from: string; to: string } {
   return { from: today, to: today };
 }
 
+type OrdersPage = { orders: OrderListDTO[]; nextCursor: string | null };
+
+const PREFETCH_TOP_ROWS = 3;
+
 export function OrdersClient() {
   const router = useRouter();
   const loadForEdit = usePosStore((s) => s.loadForEdit);
   const upsertFromOrder = useOrdersStore((s) => s.upsertFromOrder);
-  const seedIfEmpty = useOrdersStore((s) => s.seedIfEmpty);
   const removeRecent = useOrdersStore((s) => s.remove);
   const { settings } = useShopSettings();
 
-  const [orders, setOrders] = useState<OrderListDTO[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  // Paint the last-known "today" page synchronously on mount (0ms), refresh behind it
+  const [initialList] = useState(() => {
+    const today = dubaiYmd();
+    return getCachedOrdersList(ordersListKey(today, today, ""));
+  });
+  const [orders, setOrders] = useState<OrderListDTO[]>(() => initialList?.orders ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(
+    () => initialList?.nextCursor ?? null
+  );
   const [preset, setPreset] = useState<DatePreset>("today");
   const [from, setFrom] = useState(() => dubaiYmd());
   const [to, setTo] = useState(() => dubaiYmd());
@@ -119,7 +132,8 @@ export function OrdersClient() {
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [pending, start] = useTransition();
   const [loadingMore, setLoadingMore] = useState(false);
-  const [listLoading, setListLoading] = useState(true);
+  const [listLoading, setListLoading] = useState(() => !initialList);
+  const [refreshing, setRefreshing] = useState(false);
   const detailReqSeq = useRef(0);
 
   const reqSeq = useRef(0);
@@ -136,55 +150,79 @@ export function OrdersClient() {
     nextCursorRef.current = nextCursor;
   }, [nextCursor]);
 
+  // Plain async (not useTransition): background refreshes must not mark Return/Void "pending"
   const load = useCallback(
-    (opts?: { reset?: boolean; cursor?: string | null }) => {
+    async (opts?: { reset?: boolean; cursor?: string | null }) => {
       const seq = ++reqSeq.current;
       const reset = !!opts?.reset;
+      const key = ordersListKey(from, to, debouncedQ);
       if (reset) {
-        setListLoading(true);
-        setOrders([]);
-        setNextCursor(null);
-        nextCursorRef.current = null;
+        const cached = getCachedOrdersList(key);
+        if (cached) {
+          setOrders(cached.orders);
+          setNextCursor(cached.nextCursor);
+          nextCursorRef.current = cached.nextCursor;
+          setListLoading(false);
+          setRefreshing(true);
+        } else {
+          const recent = useOrdersStore.getState().recent;
+          const today = dubaiYmd();
+          const fallback =
+            !debouncedQ && from === today && to === today
+              ? recent.filter((o) => dubaiYmd(new Date(o.createdAt)) === today)
+              : [];
+          setOrders(fallback.slice(0, 25));
+          setNextCursor(null);
+          nextCursorRef.current = null;
+          setListLoading(fallback.length === 0);
+          setRefreshing(fallback.length > 0);
+        }
       } else if (opts?.cursor) {
         setLoadingMore(true);
         loadingMoreRef.current = true;
       }
-      start(async () => {
-        try {
-          const res = await listOrdersAction({
-            q: debouncedQ || undefined,
+      try {
+        const res = await getJson<OrdersPage>("/api/orders", {
+          q: debouncedQ || undefined,
+          from,
+          to,
+          cursor: reset ? null : opts?.cursor,
+        });
+        if (seq !== reqSeq.current) return;
+        if (reset || !opts?.cursor) {
+          const merged = setCachedOrdersList(key, {
             from,
             to,
-            cursor: reset ? null : opts?.cursor,
+            q: debouncedQ,
+            orders: res.orders,
+            nextCursor: res.nextCursor,
           });
-          if (seq !== reqSeq.current) return;
-          setOrders((prev) => (reset || !opts?.cursor ? res.orders : [...prev, ...res.orders]));
-          if (reset || !opts?.cursor) seedIfEmpty(res.orders);
-          setNextCursor(res.nextCursor);
-          nextCursorRef.current = res.nextCursor;
-        } catch {
-          if (seq === reqSeq.current) toast.error("Failed to load orders");
-        } finally {
-          if (seq === reqSeq.current) {
-            setListLoading(false);
-            setLoadingMore(false);
-            loadingMoreRef.current = false;
-          }
+          setOrders(merged.orders);
+          for (const row of merged.orders.slice(0, PREFETCH_TOP_ROWS)) prefetchOrderDetail(row.id);
+        } else {
+          setOrders((prev) => {
+            const seen = new Set(prev.map((o) => o.id));
+            return [...prev, ...res.orders.filter((o) => !seen.has(o.id))];
+          });
         }
-      });
+        setNextCursor(res.nextCursor);
+        nextCursorRef.current = res.nextCursor;
+      } catch {
+        if (seq === reqSeq.current) toast.error("Failed to load orders");
+      } finally {
+        if (seq === reqSeq.current) {
+          setListLoading(false);
+          setRefreshing(false);
+          setLoadingMore(false);
+          loadingMoreRef.current = false;
+        }
+      }
     },
-    [debouncedQ, from, to, start, seedIfEmpty]
+    [debouncedQ, from, to]
   );
 
   useEffect(() => {
-    // Instant paint from POS-created orders while server list loads
-    const recent = useOrdersStore.getState().recent;
-    if (recent.length && preset === "today" && !orders.length) {
-      setOrders(recent.slice(0, 25));
-      setListLoading(false);
-    }
-    load({ reset: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void load({ reset: true });
   }, [load]);
 
   useEffect(() => {
@@ -196,7 +234,7 @@ export function OrdersClient() {
         if (!hit) return;
         const cursor = nextCursorRef.current;
         if (!cursor || loadingMoreRef.current) return;
-        load({ cursor });
+        void load({ cursor });
       },
       { root: null, rootMargin: "200px", threshold: 0 }
     );
@@ -258,13 +296,12 @@ export function OrdersClient() {
       setOpeningId(id);
     }
     try {
-      const order = await getOrderAction(id);
+      const order = await fetchOrderDetail(id, { fresh: opts?.force });
       if (seq !== detailReqSeq.current) return;
       if (!order) {
         if (!opts?.background) setDetailError("Order not found");
         return;
       }
-      setCachedOrderDetail(order);
       setSelected(order);
       const qty: Record<string, number> = {};
       order.items.forEach((i) => {
@@ -383,6 +420,9 @@ export function OrdersClient() {
             key={o.id}
             type="button"
             onClick={() => openDetail(o)}
+            onPointerEnter={() => prefetchOrderDetail(o.id)}
+            onTouchStart={() => prefetchOrderDetail(o.id)}
+            onFocus={() => prefetchOrderDetail(o.id)}
             className="w-full text-left rounded-xl border p-3 hover:bg-emerald-50/40 active:scale-[0.99] transition"
           >
             <div className="flex items-start justify-between gap-2">
@@ -413,7 +453,7 @@ export function OrdersClient() {
             </div>
           </button>
         ))}
-        {!pending && orders.length === 0 && (
+        {!refreshing && orders.length === 0 && (
           <p className="text-center text-muted-foreground py-10 text-sm">No orders in this range</p>
         )}
       </div>
@@ -435,8 +475,17 @@ export function OrdersClient() {
             {orders.map((o) => (
               <tr
                 key={o.id}
-                className="border-t hover:bg-emerald-50/40 cursor-pointer"
+                tabIndex={0}
+                className="border-t hover:bg-emerald-50/40 cursor-pointer focus-visible:outline-none focus-visible:bg-emerald-50/60"
                 onClick={() => openDetail(o)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openDetail(o);
+                  }
+                }}
+                onPointerEnter={() => prefetchOrderDetail(o.id)}
+                onFocus={() => prefetchOrderDetail(o.id)}
               >
                 <td className="p-3 font-medium">
                   <div className="flex items-center gap-2">
@@ -462,7 +511,7 @@ export function OrdersClient() {
                 <td className="p-3 whitespace-nowrap">{formatDubai(new Date(o.createdAt))}</td>
               </tr>
             ))}
-            {!pending && orders.length === 0 && (
+            {!refreshing && orders.length === 0 && (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-muted-foreground">
                   No orders in this range
@@ -474,7 +523,7 @@ export function OrdersClient() {
       </div>
 
       <div ref={sentinelRef} className="h-8 flex items-center justify-center text-xs text-muted-foreground">
-        {loadingMore || (pending && orders.length > 0)
+        {loadingMore || (refreshing && orders.length > 0)
           ? "Loading…"
           : nextCursor
             ? "Scroll for more"

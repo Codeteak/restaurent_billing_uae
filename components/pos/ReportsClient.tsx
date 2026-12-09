@@ -2,11 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
-  getProductAnalyticsAction,
-  getSalesSummaryAction,
   recalculateSalesSummaryAction,
+  type getProductAnalyticsAction,
+  type getSalesSummaryAction,
   type ReportPreset,
 } from "@/app/actions/reports";
+import { getJson } from "@/lib/api/client";
+import { createSessionCache } from "@/lib/client-cache";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { printJobsSequential } from "@/lib/print/service";
 import { formatCurrency } from "@/lib/utils";
@@ -30,8 +32,19 @@ const presets: { id: ReportPreset; label: string }[] = [
 
 type Tab = "overview" | "products";
 
+/** Analytics GROUP BY is heavier — reuse a cached result this long before revalidating. */
+const ANALYTICS_FRESH_MS = 30_000;
+
+const summaryCache = createSessionCache<Summary>("reports-summary", 12);
+const analyticsCache = createSessionCache<Analytics>("reports-products", 8);
+
+/** Relative presets are keyed by today's Dubai date so caches roll over at midnight. */
 function rangeKey(p: ReportPreset, from: string, to: string) {
-  return `${p}:${from}:${to}`;
+  return p === "custom" ? `custom:${from}:${to}` : `${p}:${dubaiYmd()}`;
+}
+
+function rangeParams(p: ReportPreset, from: string, to: string) {
+  return p === "custom" ? { preset: p, from, to } : { preset: p };
 }
 
 export function ReportsClient() {
@@ -41,67 +54,85 @@ export function ReportsClient() {
   const [to, setTo] = useState(() => dubaiYmd());
   const [tab, setTab] = useState<Tab>("overview");
   const [mode, setMode] = useState<"top" | "slow">("top");
-  const [summary, setSummary] = useState<Summary | null>(null);
+  // Instant paint from the last response for this preset; network refresh runs behind it
+  const [summaryState, setSummaryState] = useState<{ key: string; data: Summary } | null>(() => {
+    const key = rangeKey("today", "", "");
+    const hit = summaryCache.get(key);
+    return hit ? { key, data: hit.value } : null;
+  });
+  const summary = summaryState?.data ?? null;
+  const [refreshingSummary, setRefreshingSummary] = useState(false);
   const [analyticsByRange, setAnalyticsByRange] = useState<Record<string, Analytics>>({});
-  const [pendingSummary, startSummary] = useTransition();
-  const [pendingAnalytics, startAnalytics] = useTransition();
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [recalculating, startRecalc] = useTransition();
   const summarySeq = useRef(0);
   const analyticsSeq = useRef(0);
   const activeKey = useMemo(() => rangeKey(preset, from, to), [preset, from, to]);
   const analytics = analyticsByRange[activeKey] ?? null;
+  const summaryIsStale = !!summaryState && summaryState.key !== activeKey;
 
-  const loadSummary = (p: ReportPreset, range?: { from?: string; to?: string }) => {
+  const loadSummary = async (
+    p: ReportPreset,
+    range?: { from?: string; to?: string },
+    opts?: { fresh?: boolean }
+  ) => {
     const seq = ++summarySeq.current;
     const nextFrom = range?.from ?? from;
     const nextTo = range?.to ?? to;
-    startSummary(async () => {
-      try {
-        const data = await getSalesSummaryAction({
-          preset: p,
-          from: nextFrom || undefined,
-          to: nextTo || undefined,
-        });
-        if (seq !== summarySeq.current) return;
-        setSummary(data);
-      } catch {
-        if (seq === summarySeq.current) {
-          toast.error("Failed to load report (check login/DB)");
-        }
+    const key = rangeKey(p, nextFrom, nextTo);
+    const hit = summaryCache.get(key);
+    if (hit) setSummaryState({ key, data: hit.value });
+    setRefreshingSummary(true);
+    try {
+      const data = await getJson<Summary>(
+        "/api/reports/summary",
+        rangeParams(p, nextFrom, nextTo),
+        { fresh: opts?.fresh }
+      );
+      summaryCache.set(key, data);
+      if (seq !== summarySeq.current) return;
+      setSummaryState({ key, data });
+    } catch {
+      if (seq === summarySeq.current && !hit) {
+        toast.error("Failed to load report (check login/DB)");
       }
-    });
+    } finally {
+      if (seq === summarySeq.current) setRefreshingSummary(false);
+    }
   };
 
-  const loadAnalytics = (p: ReportPreset, range?: { from?: string; to?: string }) => {
+  const loadAnalytics = async (p: ReportPreset, range?: { from?: string; to?: string }) => {
     const nextFrom = range?.from ?? from;
     const nextTo = range?.to ?? to;
     const key = rangeKey(p, nextFrom, nextTo);
-    if (analyticsByRange[key]) return;
+    const hit = analyticsCache.get(key);
+    if (hit) {
+      setAnalyticsByRange((prev) => (prev[key] ? prev : { ...prev, [key]: hit.value }));
+      if (Date.now() - hit.at < ANALYTICS_FRESH_MS) return;
+    }
     const seq = ++analyticsSeq.current;
-    startAnalytics(async () => {
-      try {
-        const data = await getProductAnalyticsAction({
-          preset: p,
-          from: nextFrom || undefined,
-          to: nextTo || undefined,
-        });
-        if (seq !== analyticsSeq.current) return;
-        setAnalyticsByRange((prev) => ({ ...prev, [key]: data }));
-      } catch {
-        if (seq === analyticsSeq.current) {
-          toast.error("Failed to load product analytics");
-        }
+    if (!hit) setLoadingAnalytics(true);
+    try {
+      const data = await getJson<Analytics>("/api/reports/products", rangeParams(p, nextFrom, nextTo));
+      analyticsCache.set(key, data);
+      setAnalyticsByRange((prev) => ({ ...prev, [key]: data }));
+    } catch {
+      if (seq === analyticsSeq.current && !hit) {
+        toast.error("Failed to load product analytics");
       }
-    });
+    } finally {
+      if (seq === analyticsSeq.current) setLoadingAnalytics(false);
+    }
   };
 
   useEffect(() => {
-    loadSummary("today");
+    void loadSummary("today");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (tab === "products") {
-      loadAnalytics(preset, { from, to });
+      void loadAnalytics(preset, { from, to });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, activeKey]);
@@ -191,11 +222,10 @@ export function ReportsClient() {
               key={p.id}
               variant={preset === p.id ? "default" : "outline"}
               className="h-11"
-              disabled={pendingSummary}
               onClick={() => {
                 setPreset(p.id);
                 setTab("overview");
-                if (p.id !== "custom") loadSummary(p.id);
+                if (p.id !== "custom") void loadSummary(p.id);
               }}
             >
               {p.label}
@@ -218,9 +248,8 @@ export function ReportsClient() {
             className="h-11"
             onClick={() => {
               setTab("overview");
-              loadSummary("custom", { from, to });
+              void loadSummary("custom", { from, to });
             }}
-            disabled={pendingSummary}
           >
             Apply
           </Button>
@@ -264,8 +293,9 @@ export function ReportsClient() {
       {summary && tab === "overview" && (
         <>
           <div
+            aria-busy={refreshingSummary}
             className={
-              pendingSummary
+              summaryIsStale && refreshingSummary
                 ? "opacity-60 pointer-events-none transition-opacity grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
                 : "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
             }
@@ -363,9 +393,9 @@ export function ReportsClient() {
               type="button"
               variant="outline"
               className="h-11"
-              disabled={pendingSummary}
+              disabled={recalculating}
               onClick={() =>
-                startSummary(async () => {
+                startRecalc(async () => {
                   try {
                     const res = await recalculateSalesSummaryAction({
                       preset,
@@ -373,7 +403,7 @@ export function ReportsClient() {
                       to: to || undefined,
                     });
                     toast.success(`Recalculated ${res.days} day(s)`);
-                    loadSummary(preset, { from, to });
+                    await loadSummary(preset, { from, to }, { fresh: true });
                   } catch {
                     toast.error("Recalculate failed");
                   }
@@ -408,7 +438,7 @@ export function ReportsClient() {
             </Button>
           </div>
 
-          {!analytics || pendingAnalytics ? (
+          {!analytics || loadingAnalytics ? (
             <ListSkeleton rows={8} />
           ) : (
             <div className="rounded-xl border overflow-auto">

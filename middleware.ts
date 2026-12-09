@@ -14,7 +14,7 @@ import {
 } from "@/lib/auth/tokens";
 
 const PUBLIC = ["/login"];
-const ADMIN_ONLY = ["/products", "/reports", "/settings"];
+const ADMIN_ONLY = ["/products", "/reports", "/settings", "/api/reports"];
 
 function applyCookies(target: NextResponse, from: NextResponse) {
   from.cookies.getAll().forEach((c) => target.cookies.set(c));
@@ -93,6 +93,13 @@ export async function middleware(req: NextRequest) {
   }
 
   if (!authed) {
+    // fetch() callers need a status, not an HTML redirect to /login
+    if (pathname.startsWith("/api/")) {
+      return applyCookies(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        response
+      );
+    }
     const url = req.nextUrl.clone();
     url.pathname = "/login";
     url.searchParams.set("next", pathname);
@@ -101,6 +108,9 @@ export async function middleware(req: NextRequest) {
 
   if (ADMIN_ONLY.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
     if (role !== "ADMIN") {
+      if (pathname.startsWith("/api/")) {
+        return applyCookies(NextResponse.json({ error: "Forbidden" }, { status: 403 }), response);
+      }
       const url = req.nextUrl.clone();
       url.pathname = "/pos";
       return redirectWithCookies(response, url);

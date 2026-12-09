@@ -536,15 +536,36 @@ export function PosTerminal() {
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
               <Input
                 ref={searchRef}
+                type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && query) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setQuery("");
+                  }
+                }}
                 placeholder="Search name, Arabic, SKU"
-                className="h-11 pl-9"
+                className="h-11 pl-9 pr-11 [&::-webkit-search-cancel-button]:hidden"
                 enterKeyHint="search"
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    searchRef.current?.focus();
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex size-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground active:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
             </div>
             {syncProgress.syncing && (
               <span
