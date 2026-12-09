@@ -2,8 +2,8 @@ import { AppShell } from "@/components/pos/AppShell";
 import { ShopSettingsProvider } from "@/components/pos/ShopSettingsContext";
 import { getShopSettingsAction } from "@/app/actions/settings";
 
-/** Co-locate with Supabase Mumbai (ap-south-1 → bom1). See .env.example */
-export const preferredRegion = "bom1";
+/** Co-locate with Supabase Tokyo (ap-northeast-1 → hnd1). See .env.example */
+export const preferredRegion = "hnd1";
 
 export default async function AuthenticatedLayout({
   children,

@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { getOrderAction } from "@/app/actions/orders";
 import { jsonRead, timed } from "@/lib/api/route-utils";
 
-export const preferredRegion = "bom1";
+export const preferredRegion = "hnd1";
 export const dynamic = "force-dynamic";
 
 /** GET /api/orders/:id — order + line items + returned qty (one parallel round trip). */

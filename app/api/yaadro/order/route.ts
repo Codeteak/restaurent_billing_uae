@@ -3,7 +3,7 @@ import type { OrderDTO } from "@/lib/types";
 import { normalizeCustomerPhone } from "@/lib/validation";
 import { getSession } from "@/lib/auth/session";
 
-export const preferredRegion = "bom1";
+export const preferredRegion = "hnd1";
 
 /** Optional Yaadro bridge — maps POS order DTO to Yaadro create-order payload. */
 export async function POST(request: Request) {

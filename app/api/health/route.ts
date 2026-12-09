@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-export const preferredRegion = "bom1";
+export const preferredRegion = "hnd1";
 export const dynamic = "force-dynamic";
 
 /** Public liveness + which Vercel region served it (compare with the Supabase pooler region). */

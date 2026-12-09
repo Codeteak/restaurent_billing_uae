@@ -82,6 +82,11 @@ type RollupRow = {
   extra_v_fils: number | bigint;
 };
 
+type ModeVatRow = {
+  card_vat_fils: number | bigint;
+  cash_vat_fils: number | bigint;
+};
+
 type SkuAggRow = {
   sku: string;
   name: string | null;
@@ -113,7 +118,8 @@ export async function getSalesSummaryAction(input: {
   const fromKey = dubaiDateKey(start);
   const toKey = dubaiDateKey(end);
 
-  const rows = await prisma.$queryRaw<RollupRow[]>`
+  const [rows, modeVat] = await Promise.all([
+    prisma.$queryRaw<RollupRow[]>`
     SELECT
       COALESCE(SUM("totalOrders"), 0)::int AS total_orders,
       COALESCE(SUM("cardOrders"), 0)::int AS card_orders,
@@ -133,9 +139,22 @@ export async function getSalesSummaryAction(input: {
     FROM "DailySalesSummary"
     WHERE "dateKey" >= ${fromKey}
       AND "dateKey" <= ${toKey}
-  `;
+  `,
+    // Rollup has no per-mode VAT; same filter as the rollup's order pass (sale date, non-void)
+    prisma.$queryRaw<ModeVatRow[]>`
+      SELECT
+        COALESCE(SUM(ROUND(o."totalTax" * 100)) FILTER (WHERE o."paymentMethod" = 'CARD'), 0)::bigint AS card_vat_fils,
+        COALESCE(SUM(ROUND(o."totalTax" * 100)) FILTER (WHERE o."paymentMethod" = 'CASH'), 0)::bigint AS cash_vat_fils
+      FROM "Order" o
+      WHERE o."createdAt" >= ${start}
+        AND o."createdAt" <= ${end}
+        AND o.status <> 'VOID'
+    `,
+  ]);
 
   const r = rows[0];
+  const cardVat = num(modeVat[0]?.card_vat_fils);
+  const cashVat = num(modeVat[0]?.cash_vat_fils);
   const grossSales = num(r?.gross_fils);
   const netSales = num(r?.net_fils);
   const totalVat = num(r?.vat_fils);
@@ -173,21 +192,28 @@ export async function getSalesSummaryAction(input: {
     payments: {
       card: {
         count: cardCount,
-        net: filsToAedString(cardGross),
-        vat: filsToAedString(0),
+        net: filsToAedString(cardGross - cardVat),
+        vat: filsToAedString(cardVat),
         total: filsToAedString(cardGross),
       },
       cash: {
         count: cashCount,
-        net: filsToAedString(cashGross),
-        vat: filsToAedString(0),
+        net: filsToAedString(cashGross - cashVat),
+        vat: filsToAedString(cashVat),
         total: filsToAedString(cashGross),
       },
       returns: {
         count: returnsCount,
-        net: filsToAedString(-returnsTotal),
+        net: filsToAedString(-(returnsTotal - returnsVat)),
         vat: filsToAedString(-returnsVat),
         total: filsToAedString(-returnsTotal),
+      },
+      /** Card + Cash − Returns; equals Net Sales when the rollup is in sync. */
+      total: {
+        count: orderCount,
+        net: filsToAedString(cardGross + cashGross - returnsTotal - (cardVat + cashVat - returnsVat)),
+        vat: filsToAedString(cardVat + cashVat - returnsVat),
+        total: filsToAedString(cardGross + cashGross - returnsTotal),
       },
     },
     reconcile: {
@@ -195,6 +221,7 @@ export async function getSalesSummaryAction(input: {
       equalsGross: Math.abs(cardGross + cashGross - grossSales) < 1,
       cardNetPlusCashNet: filsToAedString(cardGross + cashGross - returnsTotal),
       equalsNetSales: Math.abs(cardGross + cashGross - returnsTotal - netSales) < 1,
+      equalsVat: Math.abs(cardVat + cashVat - returnsVat - totalVat) < 1,
     },
   };
 }

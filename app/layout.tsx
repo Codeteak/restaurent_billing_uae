@@ -4,7 +4,7 @@ import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
 /** Default for every segment (incl. client-only /login); keep equal to vercel.json "regions". */
-export const preferredRegion = "bom1";
+export const preferredRegion = "hnd1";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",

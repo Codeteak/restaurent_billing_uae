@@ -10,7 +10,7 @@ Recommended stack:
 | CI | GitHub Actions (`.github/workflows/ci.yml`) | Lint, typecheck, tests, build on every PR/`main` |
 | App host | **Vercel** (Pro if multiple shops later) | Preview + Production; Next.js native |
 | Database | **Supabase** or **Neon** Postgres | Managed, pooler for serverless, free → paid path |
-| Region | Vercel `bom1` (Mumbai) + Supabase `ap-south-1` | Co-located with UAE traffic; match `vercel.json` + `preferredRegion` |
+| Region | Vercel `hnd1` (Tokyo) + Supabase `ap-northeast-1` | Function next to the DB; match `vercel.json` + `preferredRegion` |
 
 This app is **one shop per deployment**. A second restaurant = new Vercel project + new database (or later multi-tenant work).
 

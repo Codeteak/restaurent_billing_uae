@@ -35,7 +35,13 @@ type Tab = "overview" | "products";
 /** Analytics GROUP BY is heavier — reuse a cached result this long before revalidating. */
 const ANALYTICS_FRESH_MS = 30_000;
 
-const summaryCache = createSessionCache<Summary>("reports-summary", 12);
+const summaryCache = createSessionCache<Summary>("reports-summary-v2", 12);
+
+const PAYMENT_ROWS = [
+  { key: "card", label: "Card" },
+  { key: "cash", label: "Cash" },
+  { key: "returns", label: "Returns" },
+] as const;
 const analyticsCache = createSessionCache<Analytics>("reports-products", 8);
 
 /** Relative presets are keyed by today's Dubai date so caches roll over at midnight. */
@@ -148,6 +154,15 @@ export function ReportsClient() {
       ["Packaging VAT", summary.kpis.packagingVat],
       ["Extra Gross", summary.kpis.extraChargeGross],
       ["Extra VAT", summary.kpis.extraChargeVat],
+      [],
+      ["Mode", "Count", "Excl. VAT", "VAT", "Total"],
+      ...(["card", "cash", "returns", "total"] as const).map((k) => [
+        k === "total" ? "Net Total" : k[0].toUpperCase() + k.slice(1),
+        summary.payments[k].count,
+        summary.payments[k].net,
+        summary.payments[k].vat,
+        summary.payments[k].total,
+      ]),
     ];
     if (analytics) {
       rows.push(
@@ -195,9 +210,12 @@ export function ReportsClient() {
       `Packaging:   ${summary.kpis.packagingGross} (VAT ${summary.kpis.packagingVat})`,
       `Extra:       ${summary.kpis.extraChargeGross} (VAT ${summary.kpis.extraChargeVat})`,
       "--------------------------------",
-      `CARD  ${summary.payments.card.count}  ${summary.payments.card.total}`,
-      `CASH  ${summary.payments.cash.count}  ${summary.payments.cash.total}`,
-      `RETS  ${summary.payments.returns.count}  ${summary.payments.returns.total}`,
+      "MODE  CNT        VAT      TOTAL",
+      ...(["card", "cash", "returns", "total"] as const).map((k) => {
+        const p = summary.payments[k];
+        const label = { card: "CARD", cash: "CASH", returns: "RETS", total: "NET" }[k];
+        return `${label.padEnd(5)} ${String(p.count).padStart(3)} ${p.vat.padStart(10)} ${p.total.padStart(10)}`;
+      }),
       "--------------------------------",
       "Thank you",
     ];
@@ -300,22 +318,37 @@ export function ReportsClient() {
                 : "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
             }
           >
-            {[
-              ["Gross Sales", summary.kpis.grossSales],
-              ["Net Sales", summary.kpis.netSales],
-              ["VAT Collected", summary.kpis.totalVat],
-              ["Orders", String(summary.kpis.orderCount)],
-              ["Avg Order", summary.kpis.aov],
-              ["Returns", summary.kpis.returnsTotal],
-              ["Packaging", summary.kpis.packagingGross],
-              ["Extra charges", summary.kpis.extraChargeGross],
-            ].map(([label, value]) => (
+            {(
+              [
+                ["Gross Sales", formatCurrency(Number(summary.kpis.grossSales)), "Before returns"],
+                ["Net Sales", formatCurrency(Number(summary.kpis.netSales)), "After returns"],
+                ["VAT Collected", formatCurrency(Number(summary.kpis.totalVat)), "Net of returns"],
+                ["Orders", String(summary.kpis.orderCount), null],
+                ["Avg Order", formatCurrency(Number(summary.kpis.aov)), null],
+                [
+                  "Returns",
+                  formatCurrency(Number(summary.kpis.returnsTotal)),
+                  `${summary.kpis.returnsCount} return(s) · VAT ${formatCurrency(Math.abs(Number(summary.payments.returns.vat)))}`,
+                ],
+                [
+                  "Packaging",
+                  formatCurrency(Number(summary.kpis.packagingGross)),
+                  `VAT ${formatCurrency(Number(summary.kpis.packagingVat))}`,
+                ],
+                [
+                  "Extra charges",
+                  formatCurrency(Number(summary.kpis.extraChargeGross)),
+                  `VAT ${formatCurrency(Number(summary.kpis.extraChargeVat))}`,
+                ],
+              ] as const
+            ).map(([label, value, hint]) => (
               <Card key={label}>
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm text-muted-foreground font-medium">{label}</CardTitle>
                 </CardHeader>
-                <CardContent className="text-xl font-semibold">
-                  {label === "Orders" ? value : formatCurrency(Number(value))}
+                <CardContent>
+                  <div className="text-xl font-semibold">{value}</div>
+                  {hint && <div className="mt-1 text-xs text-muted-foreground">{hint}</div>}
                 </CardContent>
               </Card>
             ))}
@@ -326,54 +359,70 @@ export function ReportsClient() {
               <CardTitle className="text-base">Payment mode breakdown</CardTitle>
             </CardHeader>
             <CardContent className="overflow-auto">
-              <table className="w-full text-sm">
+              <table className="w-full text-sm min-w-[480px]">
                 <thead className="text-left bg-muted/40">
                   <tr>
                     <th className="p-2">Mode</th>
                     <th className="p-2">Count</th>
+                    <th className="p-2">Excl. VAT</th>
                     <th className="p-2">VAT</th>
                     <th className="p-2">Total</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr className="border-t">
-                    <td className="p-2">Card</td>
-                    <td className="p-2">{summary.payments.card.count}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.card.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.card.total))}</td>
-                  </tr>
-                  <tr className="border-t">
-                    <td className="p-2">Cash</td>
-                    <td className="p-2">{summary.payments.cash.count}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.cash.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.cash.total))}</td>
-                  </tr>
-                  <tr className="border-t">
-                    <td className="p-2">Returns</td>
-                    <td className="p-2">{summary.payments.returns.count}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.returns.vat))}</td>
-                    <td className="p-2">{formatCurrency(Number(summary.payments.returns.total))}</td>
-                  </tr>
+                  {PAYMENT_ROWS.map(({ key, label }) => (
+                    <tr key={key} className="border-t">
+                      <td className="p-2">{label}</td>
+                      <td className="p-2">{summary.payments[key].count}</td>
+                      <td className="p-2">{formatCurrency(Number(summary.payments[key].net))}</td>
+                      <td className="p-2">{formatCurrency(Number(summary.payments[key].vat))}</td>
+                      <td className="p-2">{formatCurrency(Number(summary.payments[key].total))}</td>
+                    </tr>
+                  ))}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t-2 font-semibold bg-muted/30">
+                    <td className="p-2">Net Total</td>
+                    <td className="p-2">{summary.payments.total.count}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.total.net))}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.total.vat))}</td>
+                    <td className="p-2">{formatCurrency(Number(summary.payments.total.total))}</td>
+                  </tr>
+                </tfoot>
               </table>
-              <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
+              {!(summary.reconcile.equalsNetSales && summary.reconcile.equalsVat) && (
+                <p className="mt-2 text-xs text-amber-700">
+                  Payment totals differ from the daily summary — run “Recalculate / Verify Totals”.
+                </p>
+              )}
+              <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-2 text-center text-xs">
                 <div className="rounded-lg bg-blue-50 p-3">
                   Card
                   <div className="text-lg font-semibold">
                     {formatCurrency(Number(summary.payments.card.total))}
                   </div>
+                  <div className="text-muted-foreground">VAT {formatCurrency(Number(summary.payments.card.vat))}</div>
                 </div>
                 <div className="rounded-lg bg-amber-50 p-3">
                   Cash
                   <div className="text-lg font-semibold">
                     {formatCurrency(Number(summary.payments.cash.total))}
                   </div>
+                  <div className="text-muted-foreground">VAT {formatCurrency(Number(summary.payments.cash.vat))}</div>
                 </div>
                 <div className="rounded-lg bg-rose-50 p-3">
                   Returns
                   <div className="text-lg font-semibold">
                     {formatCurrency(Number(summary.payments.returns.total))}
                   </div>
+                  <div className="text-muted-foreground">VAT {formatCurrency(Number(summary.payments.returns.vat))}</div>
+                </div>
+                <div className="rounded-lg bg-emerald-50 p-3">
+                  Net Total
+                  <div className="text-lg font-semibold">
+                    {formatCurrency(Number(summary.payments.total.total))}
+                  </div>
+                  <div className="text-muted-foreground">VAT {formatCurrency(Number(summary.payments.total.vat))}</div>
                 </div>
               </div>
             </CardContent>

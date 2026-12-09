@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db/prisma";
 import { getSession } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
-export const preferredRegion = "bom1";
+export const preferredRegion = "hnd1";
 
 /** Admin-only DB liveness probe — no host/shop/user disclosure. */
 export async function GET() {
