@@ -29,6 +29,7 @@ enum OrderStatus {
 }
 
 enum PaperWidth {
+  MM_56
   MM_58
   MM_80
 }

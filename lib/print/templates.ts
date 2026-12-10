@@ -1,5 +1,5 @@
 import type { KotLineDiff, OrderDTO, ShopSettingsDTO } from "@/lib/types";
-import { CHARS_PER_LINE, type PrintJob } from "./types";
+import { CHARS_PER_LINE, isNarrowPaper, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
 const MONEY_WIDTH = 10; // e.g. " 99999.99"
@@ -100,6 +100,8 @@ function itemBlock(width: number, item: ReceiptItem): string[] {
   const vat = `  ${lineVatLabel(item)}`;
   if (vat.length <= leftRoom(width)) {
     lines.push(columns(width, vat, money(item.lineTax)));
+  } else if (Number(item.taxRate) === 0) {
+    lines.push(columns(width, "  VAT 0% zero-rated", money(item.lineTax)));
   } else {
     // Narrow paper: keep the net amount whole on its own line instead of clipping it
     lines.push(columns(width, `  VAT ${Number(item.taxRate)}%`, money(item.lineTax)));
@@ -120,7 +122,7 @@ export function creditNoteNumber(returnId: string | undefined): string | null {
 
 export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
-  const narrow = settings.paperWidth === "MM_58";
+  const narrow = isNarrowPaper(settings.paperWidth);
   const lines: string[] = [];
 
   lines.push(center(w, settings.shopName));
@@ -226,7 +228,7 @@ export function renderReturnReceipt(
   totals: ReturnTotals
 ): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
-  const narrow = settings.paperWidth === "MM_58";
+  const narrow = isNarrowPaper(settings.paperWidth);
   const lines: string[] = [];
   lines.push(center(w, settings.shopName));
   if (settings.shopNameAr) lines.push(center(w, settings.shopNameAr));

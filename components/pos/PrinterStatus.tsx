@@ -18,6 +18,7 @@ import {
   savePrinterPrefs,
 } from "@/lib/print/localPrefs";
 import { getPrintCapabilities } from "@/lib/print/capabilities";
+import { PAPER_WIDTH_OPTIONS } from "@/lib/print/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -131,8 +132,11 @@ export function PrinterStatusChip({
         <SelectValue placeholder="Paper" />
       </SelectTrigger>
       <SelectContent position="popper" className="z-[100]">
-        <SelectItem value="MM_58">58mm</SelectItem>
-        <SelectItem value="MM_80">80mm</SelectItem>
+        {PAPER_WIDTH_OPTIONS.map(([width, label]) => (
+          <SelectItem key={width} value={width}>
+            {label}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
   );

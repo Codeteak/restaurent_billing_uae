@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageSkeleton } from "@/components/pos/PageSkeleton";
+import { PAPER_WIDTH_OPTIONS } from "@/lib/print/types";
 import { toast } from "sonner";
 
 export function SettingsClient() {
@@ -52,19 +53,22 @@ export function SettingsClient() {
           />
         </div>
         <div className="grid gap-1">
-          <Label>Address</Label>
+          <Label>Address (optional)</Label>
           <Input
             className="h-11"
             value={form.address}
             onChange={(e) => setDraft({ ...form, address: e.target.value })}
+            placeholder="Leave blank to hide on bills"
           />
         </div>
         <div className="grid gap-1">
-          <Label>Phone</Label>
+          <Label>Phone (optional)</Label>
           <Input
             className="h-11"
+            inputMode="tel"
             value={form.phone}
             onChange={(e) => setDraft({ ...form, phone: e.target.value })}
+            placeholder="Leave blank to hide on bills"
           />
         </div>
         <div className="grid gap-1">
@@ -111,22 +115,17 @@ export function SettingsClient() {
           <Input className="h-11" value="AED" disabled />
         </div>
         <div className="flex gap-2">
-          <Button
-            type="button"
-            className="h-11 flex-1"
-            variant={form.paperWidth === "MM_58" ? "default" : "outline"}
-            onClick={() => setDraft({ ...form, paperWidth: "MM_58" })}
-          >
-            58mm
-          </Button>
-          <Button
-            type="button"
-            className="h-11 flex-1"
-            variant={form.paperWidth === "MM_80" ? "default" : "outline"}
-            onClick={() => setDraft({ ...form, paperWidth: "MM_80" })}
-          >
-            80mm
-          </Button>
+          {PAPER_WIDTH_OPTIONS.map(([width, label]) => (
+            <Button
+              key={width}
+              type="button"
+              className="h-11 flex-1"
+              variant={form.paperWidth === width ? "default" : "outline"}
+              onClick={() => setDraft({ ...form, paperWidth: width })}
+            >
+              {label}
+            </Button>
+          ))}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {(

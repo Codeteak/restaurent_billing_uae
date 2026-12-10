@@ -6,7 +6,7 @@ export type OrderStatus =
   | "RETURNED"
   | "PARTIALLY_RETURNED"
   | "VOID";
-export type PaperWidth = "MM_58" | "MM_80";
+export type PaperWidth = "MM_56" | "MM_58" | "MM_80";
 export type PrintMode = "SYSTEM" | "BLUETOOTH" | "USB" | "NETWORK";
 
 export interface PosProduct {

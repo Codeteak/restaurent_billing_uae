@@ -21,7 +21,7 @@ function mapSettings(row: {
   trn: string;
   defaultTaxRate: { toString(): string } | number;
   currency: string;
-  paperWidth: "MM_58" | "MM_80";
+  paperWidth: "MM_56" | "MM_58" | "MM_80";
   printMode: "SYSTEM" | "BLUETOOTH" | "USB" | "NETWORK";
 }): ShopSettingsDTO {
   return {
@@ -85,8 +85,8 @@ export async function updateShopSettingsAction(input: unknown) {
   const data = {
     shopName: sanitizeText(parsed.data.shopName, 120),
     shopNameAr: sanitizeText(parsed.data.shopNameAr ?? "", 120),
-    address: sanitizeMultiline(parsed.data.address, 300),
-    phone: sanitizePhone(parsed.data.phone),
+    address: sanitizeMultiline(parsed.data.address ?? "", 300).trim(),
+    phone: sanitizePhone(parsed.data.phone ?? ""),
     trn: sanitizeText(parsed.data.trn ?? "", 30),
     defaultTaxRate: parsed.data.defaultTaxRate,
     currency: "AED" as const,
@@ -97,13 +97,6 @@ export async function updateShopSettingsAction(input: unknown) {
   if (!data.shopName.trim()) {
     return { ok: false as const, error: "Shop name is required" };
   }
-  if (!data.address.trim()) {
-    return { ok: false as const, error: "Address is required" };
-  }
-  if (!data.phone.trim()) {
-    return { ok: false as const, error: "Phone is required" };
-  }
-
   const before = await prisma.shopSettings.findUnique({ where: { id: "default" } });
   const row = await prisma.shopSettings.upsert({
     where: { id: "default" },

@@ -1,7 +1,8 @@
 "use client";
 
 import type { PrintJob } from "./types";
-import { CHARS_PER_LINE } from "./types";
+import { CHARS_PER_LINE, PAPER_WIDTH_MM } from "./types";
+import type { PaperWidth } from "@/lib/types";
 import { renderPrintJob, renderPrintJobHtml } from "./templates";
 import {
   getBluetoothStatus,
@@ -173,14 +174,14 @@ function printStyles(widthMm: number, chars: number) {
   `;
 }
 
-function openPrintFrame(htmlBody: string, paperWidth: "MM_58" | "MM_80") {
+function openPrintFrame(htmlBody: string, paperWidth: PaperWidth) {
   return new Promise<void>((resolve) => {
     if (typeof document === "undefined") {
       resolve();
       return;
     }
 
-    const widthMm = paperWidth === "MM_58" ? 58 : 80;
+    const widthMm = PAPER_WIDTH_MM[paperWidth];
     const chars = CHARS_PER_LINE[paperWidth];
 
     const iframe = document.createElement("iframe");

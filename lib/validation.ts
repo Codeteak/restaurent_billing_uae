@@ -411,8 +411,9 @@ export const voidOrderSchema = z.object({
 export const settingsSchema = z.object({
   shopName: z.string().min(1).max(120),
   shopNameAr: z.string().max(120).optional().default(""),
-  address: z.string().min(1).max(300),
-  phone: z.string().min(3).max(30),
+  // Optional — blank address / phone are omitted from receipts
+  address: z.string().max(300).optional().default(""),
+  phone: z.string().max(30).optional().default(""),
   // Optional UAE TRN — empty means omit from receipts / reports
   /** UAE TRN is exactly 15 digits; blank allowed until the shop is VAT-registered. */
   trn: z.preprocess(
@@ -421,6 +422,6 @@ export const settingsSchema = z.object({
   ),
   defaultTaxRate: z.coerce.number().min(0).max(100),
   currency: z.literal("AED").default("AED"),
-  paperWidth: z.enum(["MM_58", "MM_80"]),
+  paperWidth: z.enum(["MM_56", "MM_58", "MM_80"]),
   printMode: z.enum(["SYSTEM", "BLUETOOTH", "USB", "NETWORK"]),
 });

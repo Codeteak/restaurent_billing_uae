@@ -43,6 +43,21 @@ export interface PrinterStatus {
 }
 
 export const CHARS_PER_LINE: Record<PaperWidth, number> = {
+  MM_56: 30,
   MM_58: 32,
   MM_80: 48,
 };
+
+export const PAPER_WIDTH_MM: Record<PaperWidth, number> = {
+  MM_56: 56,
+  MM_58: 58,
+  MM_80: 80,
+};
+
+export const PAPER_WIDTH_OPTIONS: ReadonlyArray<readonly [PaperWidth, string]> = [
+  ["MM_56", "56mm"],
+  ["MM_58", "58mm"],
+  ["MM_80", "80mm"],
+];
+
+export const isNarrowPaper = (w: PaperWidth) => w !== "MM_80";

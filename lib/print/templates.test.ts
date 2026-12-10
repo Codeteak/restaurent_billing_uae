@@ -3,8 +3,10 @@ import {
   columns,
   renderCustomerReceipt,
   renderKot,
+  renderPrintJobHtml,
   renderReturnReceipt,
 } from "./templates";
+import { CHARS_PER_LINE } from "./types";
 import type { OrderDTO, ShopSettingsDTO } from "@/lib/types";
 
 const settings58: ShopSettingsDTO = {
@@ -158,9 +160,9 @@ describe("UAE FTA simplified tax invoice / credit note", () => {
     ],
   };
 
-  for (const paperWidth of ["MM_58", "MM_80"] as const) {
+  for (const paperWidth of ["MM_56", "MM_58", "MM_80"] as const) {
     const settings = { ...settings58, paperWidth };
-    const width = paperWidth === "MM_58" ? 32 : 48;
+    const width = CHARS_PER_LINE[paperWidth];
 
     it(`${paperWidth}: TAX INVOICE heading with all mandatory fields`, () => {
       const text = renderCustomerReceipt(exclusiveOrder, settings);
@@ -183,8 +185,9 @@ describe("UAE FTA simplified tax invoice / credit note", () => {
       // 3 × 20.30 = 60.90 (never "3 x 19.33 … 60.90")
       expect(text).toMatch(/3 x 20\.30\s+60\.90/);
       expect(text).not.toContain("3 x 19.33");
-      expect(text).toMatch(/VAT 5% on net 57\.99\s+2\.91/);
-      expect(text).toMatch(/VAT 0% \(zero-rated\)\s+0\.00/);
+      expect(text).toMatch(/VAT 5%( on net 57\.99)?\s+2\.91/);
+      expect(text).toContain("on net 57.99");
+      expect(text).toMatch(/VAT 0% (\(zero-rated\)|zero-rated)\s+0\.00/);
     });
 
     it(`${paperWidth}: return prints TAX CREDIT NOTE with credit note # and original invoice`, () => {
@@ -219,7 +222,7 @@ describe("UAE FTA simplified tax invoice / credit note", () => {
       expect(text).toMatch(/3 x 1234\.56\s+-3703\.68/);
       expect(text).toMatch(/VAT 5%( on net -3527\.31)?\s+-176\.37/);
       expect(text).toContain("on net -3527.31");
-      expect(text).toMatch(/VAT 0% \(zero-rated\)\s+0\.00/);
+      expect(text).toMatch(/VAT 0% (\(zero-rated\)|zero-rated)\s+0\.00/);
       expect(text).toMatch(/REFUND AED\s+-14301\.84/);
       expect(text).not.toContain("…");
       for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(width);
@@ -237,6 +240,25 @@ describe("UAE FTA simplified tax invoice / credit note", () => {
         expect(text).not.toContain("TRN");
         expect(text).toContain("Yaadro Kitchen");
       }
+    });
+
+    it(`${paperWidth}: blank address and phone are omitted from invoice and credit note`, () => {
+      const bare = { ...settings, address: "", phone: "" };
+      const invoice = renderCustomerReceipt(exclusiveOrder, bare);
+      const credit = renderReturnReceipt(order, bare, {
+        subtotalExclTax: "-107.00",
+        totalTax: "-5.35",
+        grandTotal: "-112.35",
+      });
+      for (const text of [invoice, credit]) {
+        expect(text).not.toContain(settings58.address);
+        expect(text).not.toContain(settings58.phone);
+        expect(text).toContain("Yaadro Kitchen");
+      }
+      const html = renderPrintJobHtml({ kind: "CUSTOMER", order: exclusiveOrder, settings: bare });
+      expect(html).not.toContain(settings58.phone);
+      expect(html).not.toContain("Al Quoz");
+      expect(html).toContain("Yaadro Kitchen");
     });
   }
 });
