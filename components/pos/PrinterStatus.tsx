@@ -154,6 +154,31 @@ export function PrinterStatusChip({
     </Select>
   );
 
+  const renderGapSelect = (fullWidth?: boolean) => (
+    <Select
+      value={String(jobGapMs)}
+      onValueChange={(v) => {
+        const ms = Number(v) || DEFAULT_JOB_GAP_MS;
+        setJobGapMs(ms);
+        patchLocal({ jobGapMs: ms });
+      }}
+    >
+      <SelectTrigger
+        className={fullWidth ? "h-11 w-full" : "h-11 w-[120px]"}
+        aria-label="Gap after customer cut (before KOT)"
+        title="Gap after customer cut (before KOT)"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper" className="z-[100]">
+        <SelectItem value="1500">{fullWidth ? "1.5 sec" : "KOT after 1.5s"}</SelectItem>
+        <SelectItem value="3000">{fullWidth ? "3 sec (recommended)" : "KOT after 3s"}</SelectItem>
+        <SelectItem value="5000">{fullWidth ? "5 sec" : "KOT after 5s"}</SelectItem>
+        <SelectItem value="8000">{fullWidth ? "8 sec" : "KOT after 8s"}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+
   const connectActions = (
     <>
       {effective.printMode === "BLUETOOTH" && (
@@ -276,14 +301,14 @@ export function PrinterStatusChip({
 
   return (
     <div className="flex items-center gap-1 sm:gap-1.5">
-      {/* Phone / small tablet: one printer button */}
+      {/* Below 1360px the inline row overflows the header — use one printer button */}
       <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
         <DialogTrigger asChild>
           <Button
             type="button"
             variant="outline"
             size="icon"
-            className="h-10 w-10 md:hidden"
+            className="h-10 w-10 min-[1360px]:hidden"
             aria-label="Printer settings"
           >
             <Printer className="size-4" />
@@ -297,7 +322,7 @@ export function PrinterStatusChip({
             <p className="text-xs text-muted-foreground">{modeHint}</p>
             <p className="text-xs rounded-md bg-emerald-50 text-emerald-900 px-2 py-1.5">
               Create Bill auto-prints: <strong>Customer</strong> → paper cut → wait{" "}
-              {(jobGapMs / 1000).toFixed(0)}s → <strong>KOT</strong>. No extra confirm taps in the
+              {jobGapMs / 1000}s → <strong>KOT</strong>. No extra confirm taps in the
               app.
               {caps.ios
                 ? " Safari still shows its print sheet once per ticket (Apple rule)."
@@ -315,41 +340,25 @@ export function PrinterStatusChip({
             </div>
             <div className="grid gap-2">
               <label className="text-xs font-medium">Gap after customer cut (before KOT)</label>
-              <Select
-                value={String(jobGapMs)}
-                onValueChange={(v) => {
-                  const ms = Number(v) || DEFAULT_JOB_GAP_MS;
-                  setJobGapMs(ms);
-                  patchLocal({ jobGapMs: ms });
-                }}
-              >
-                <SelectTrigger className="h-11 w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper" className="z-[100]">
-                  <SelectItem value="1500">1.5 sec</SelectItem>
-                  <SelectItem value="3000">3 sec (recommended)</SelectItem>
-                  <SelectItem value="5000">5 sec</SelectItem>
-                  <SelectItem value="8000">8 sec</SelectItem>
-                </SelectContent>
-              </Select>
+              {renderGapSelect(true)}
             </div>
             {connectActions}
           </div>
         </DialogContent>
       </Dialog>
 
-      {/* Tablet landscape / desktop: inline controls */}
-      <div className="hidden md:flex items-center gap-1.5">
+      {/* Wide desktop: inline controls */}
+      <div className="hidden min-[1360px]:flex items-center gap-1.5">
         {renderPaperSelect()}
         {renderModeSelect()}
+        {renderGapSelect()}
         {connectActions}
         {effective.printMode === "SYSTEM" && (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
             <Printer className="size-3.5" /> {caps.ios ? "AirPrint" : "System"}
           </span>
         )}
-        <span className="hidden xl:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
+        <span className="hidden 2xl:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
           {modeHint}
         </span>
       </div>
