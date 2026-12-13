@@ -34,6 +34,7 @@ vi.mock("react", async (orig) => ({ ...(await orig<typeof import("react")>()), c
 
 const { createOrderAction, editOrderAction } = await import("@/app/actions/orders");
 const { renderKot, renderCustomerReceipt, renderPrintJobHtml } = await import("@/lib/print/templates");
+const { encodeEscPos } = await import("@/lib/print/escpos");
 
 const prisma = new PrismaClient();
 const TAG = `KOT${Date.now().toString(36).toUpperCase()}`;
@@ -209,6 +210,20 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
       expect(r).toMatch(/Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Doritos\s*\n\s+\+ With Chicken\s*\n\s*1 x 50\.00\s+50\.00/);
       expect(r).toMatch(/TOTAL AED\s+267\.00/);
     }
+    // What the Bluetooth printer receives (shop has an Arabic name): no Arabic bytes, English kept
+    const withAr = { ...settings("MM_56"), shopNameAr: "كافيه ميزا" };
+    const bytes = encodeEscPos(renderCustomerReceipt(o, withAr), { cut: "none", feedLines: 0 });
+    const printed = new TextDecoder().decode(bytes.slice(5)); // skip ESC @ + align-left
+    show("BLUETOOTH BYTES 56mm (decoded)", printed);
+    expect(/[\u0600-\u06FF]/.test(printed)).toBe(false);
+    expect(/^[\x00-\x7f]*$/.test(printed)).toBe(true);
+    expect(printed).toContain("TAX INVOICE");
+    expect(printed).toMatch(/\n\s+Thank you\s+\n/);
+    expect(printed).toContain("TOTAL AED               267.00");
+    // Browser print keeps Arabic
+    const htmlAr = renderPrintJobHtml({ kind: "CUSTOMER", order: o, settings: { ...settings("MM_80"), shopNameAr: "كافيه ميزا" } });
+    expect(htmlAr).toContain("كافيه ميزا");
+    expect(htmlAr).toContain("فاتورة ضريبية");
     const html = renderPrintJobHtml({ kind: "CUSTOMER", order: o, settings: settings("MM_80") });
     expect(html).toContain("+ Add On Beef Patty with Cheese +6.00</div>");
     expect(html).toContain("+ Meal Drink: Sprite</div>");

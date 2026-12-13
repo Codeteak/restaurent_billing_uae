@@ -12,9 +12,43 @@ const PRINTER_SAFE: Record<string, string> = {
 };
 const PRINTER_SAFE_RE = new RegExp(`[${Object.keys(PRINTER_SAFE).join("")}]`, "g");
 
-/** Replace known symbols; other text (e.g. Arabic names) is passed through unchanged. */
+/** Arabic letters/forms and direction marks — thermal printers print them as junk. */
+const ARABIC_RE =
+  /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * Thermal printers (code page 437) print Arabic as junk: drop it. A line that was only
+ * Arabic (shop name, "فاتورة ضريبية") is removed; a mixed line ("Thank you / شكراً")
+ * keeps its English, without the dangling "/", re-centred in the same width.
+ * Browser / AirPrint printing keeps Arabic (HTML path, not this one).
+ */
+export function dropArabic(text: string): string {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const rest = line
+      .replace(ARABIC_RE, "")
+      .trim()
+      .replace(/^[\s/|:\-]+|[\s/|:\-]+$/g, "")
+      .trim();
+    if (!rest) continue; // the whole line was Arabic
+    const width = line.length;
+    const wasCentred = /^\s{2,}/.test(line);
+    if (!wasCentred || rest.length >= width) out.push(rest);
+    else {
+      const left = Math.floor((width - rest.length) / 2);
+      out.push(" ".repeat(left) + rest + " ".repeat(width - rest.length - left));
+    }
+  }
+  return out.join("\n");
+}
+
+/** Text as a thermal printer can print it: symbols → ASCII look-alikes, Arabic removed. */
 export function toPrinterText(text: string): string {
-  return text.replace(PRINTER_SAFE_RE, (c) => PRINTER_SAFE[c] ?? c);
+  return dropArabic(text.replace(PRINTER_SAFE_RE, (c) => PRINTER_SAFE[c] ?? c));
 }
 
 /**
