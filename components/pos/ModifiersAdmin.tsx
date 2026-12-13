@@ -19,6 +19,9 @@ type Draft = {
   groupName: string;
   price: string;
   categories: string[];
+  /** Item codes, comma separated, e.g. "TR-01" */
+  productSkus: string;
+  required: boolean;
   maxQty: string;
   exclusive: boolean;
   requiresCode: string;
@@ -33,6 +36,8 @@ const toDraft = (m: PosModifier): Draft => ({
   groupName: m.groupName,
   price: m.price.toFixed(2),
   categories: m.categories,
+  productSkus: (m.productSkus ?? []).join(", "),
+  required: !!m.required,
   maxQty: String(m.maxQty),
   exclusive: m.exclusive,
   requiresCode: m.requiresCode || "",
@@ -47,6 +52,8 @@ const emptyDraft = (sortOrder: number): Draft => ({
   groupName: "Add-ons",
   price: "",
   categories: [],
+  productSkus: "",
+  required: false,
   maxQty: "1",
   exclusive: false,
   requiresCode: "",
@@ -62,8 +69,9 @@ export function ModifiersAdmin({ open, onOpenChange }: { open: boolean; onOpenCh
         <DialogHeader>
           <DialogTitle>Add-ons &amp; modifiers</DialogTitle>
           <p className="text-xs text-muted-foreground">
-            Price is added to each unit of the item and taxed like that item. Leave categories empty to
-            offer an add-on on every product.
+            Price is added to each unit of the item and taxed like that item. Pick categories and/or type
+            item codes (e.g. TR-01) to choose where it shows; leave both empty to offer it on every item.
+            &quot;Required&quot; makes the cashier pick one from the group before the item goes on the bill.
           </p>
         </DialogHeader>
         {open && <ModifierList />}
@@ -133,6 +141,11 @@ function ModifierRow({
           groupName: d.groupName,
           price: d.price,
           categories: d.categories,
+          productSkus: d.productSkus
+            .split(/[\s,]+/)
+            .map((x) => x.trim().toUpperCase())
+            .filter(Boolean),
+          required: d.required,
           maxQty: d.maxQty,
           exclusive: d.exclusive,
           requiresCode: d.requiresCode || null,
@@ -186,6 +199,19 @@ function ModifierRow({
         <label className="inline-flex items-center gap-1.5">
           <input type="checkbox" checked={d.exclusive} onChange={(e) => set({ exclusive: e.target.checked })} />
           Pick one in group
+        </label>
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" checked={d.required} onChange={(e) => set({ required: e.target.checked })} />
+          Required
+        </label>
+        <label className="inline-flex items-center gap-1.5">
+          Only items
+          <Input
+            className="h-8 w-32"
+            placeholder="e.g. TR-01"
+            value={d.productSkus}
+            onChange={(e) => set({ productSkus: e.target.value })}
+          />
         </label>
         <label className="inline-flex items-center gap-1.5">
           Needs code

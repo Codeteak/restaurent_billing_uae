@@ -18,11 +18,16 @@ import {
 import { listActiveCategoriesAction } from "@/app/actions/products";
 import {
   getModifiers,
-  getModifiersForCategory,
+  getModifiersForProduct,
   refreshModifiers,
   subscribeModifiers,
 } from "@/lib/catalog/modifiers";
-import { formatModifierList } from "@/lib/modifiers";
+import {
+  formatModifierList,
+  missingRequiredGroups,
+  needsChoiceOnAdd,
+  type ModifierTarget,
+} from "@/lib/modifiers";
 import { ModifierDialog } from "@/components/pos/ModifierDialog";
 import type { PosModifier } from "@/lib/types";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
@@ -66,6 +71,15 @@ export function PosTerminal() {
   const submitRef = useRef<() => void>(() => {});
   const [modifierCatalog, setModifierCatalog] = useState<PosModifier[]>(() => getModifiers());
   const [modLineKey, setModLineKey] = useState<string | null>(null);
+  /** Line just added for an item that needs a choice — Cancel takes it back off the bill. */
+  const [freshLineKey, setFreshLineKey] = useState<string | null>(null);
+
+  /** Required choice groups this bill line still needs ("Chips", "Meal drink"…). */
+  function lineMissingChoices(line: { productId: string; sku: string; modifiers?: { id: string; qty: number }[] }) {
+    const p = getProductById(line.productId);
+    if (!p || !modifierCatalog.length) return [];
+    return missingRequiredGroups({ category: p.category, sku: p.sku }, line.modifiers, modifierCatalog);
+  }
 
   const store = usePosStore();
   const chargeTaxRate = settings?.defaultTaxRate ?? 5;
@@ -191,6 +205,16 @@ export function PosTerminal() {
 
   const submitBill = () => {
     if (submittingRef.current) return;
+    // Every line needs its required choices (which chips, meal drink…) before the kitchen gets it
+    for (const line of usePosStore.getState().lines) {
+      const missing = lineMissingChoices(line);
+      if (missing.length) {
+        toast.error(`${line.name}: choose ${missing.join(" and ")}`);
+        setFreshLineKey(null);
+        setModLineKey(line.key);
+        return;
+      }
+    }
     const payload = store.getCreatePayload();
     if (!payload.ok) {
       toast.error(payload.error);
@@ -274,11 +298,37 @@ export function PosTerminal() {
   submitRef.current = submitBill;
 
   const modLine = modLineKey ? store.lines.find((l) => l.key === modLineKey) ?? null : null;
-  const modLineCategory = modLine ? getProductById(modLine.productId)?.category ?? "" : "";
+  const modTarget: ModifierTarget = (() => {
+    const p = modLine ? getProductById(modLine.productId) : undefined;
+    return { category: p?.category ?? "", sku: p?.sku ?? modLine?.sku ?? "" };
+  })();
   const lineModifierOptions = (productId: string) => {
-    const category = getProductById(productId)?.category;
-    if (!category) return [];
-    return modifierCatalog.length ? getModifiersForCategory(category) : [];
+    const p = getProductById(productId);
+    if (!p || !modifierCatalog.length) return [];
+    return getModifiersForProduct({ category: p.category, sku: p.sku });
+  };
+
+  const addToBill = (p: (typeof visible)[number]) => {
+    const target = { category: p.category, sku: p.sku };
+    if (needsChoiceOnAdd(modifierCatalog, target)) {
+      // e.g. Loaded Chips: pick chips + chicken/beef before it goes on the bill
+      const key = store.addProductLine(p);
+      setFreshLineKey(key);
+      setModLineKey(key);
+      return;
+    }
+    store.addProduct(p);
+    toast.message(p.name, { description: formatCurrency(p.price) });
+  };
+
+  const closeModifierDialog = () => {
+    const key = modLineKey;
+    if (key && key === freshLineKey) {
+      const line = usePosStore.getState().lines.find((l) => l.key === key);
+      if (line && lineMissingChoices(line).length) store.removeLine(key);
+    }
+    setFreshLineKey(null);
+    setModLineKey(null);
   };
 
   const cartPanel = (opts?: { showClose?: boolean }) => (
@@ -355,10 +405,18 @@ export function PosTerminal() {
                     {formatModifierList(line.modifiers)}
                   </div>
                 ) : null}
+                {lineMissingChoices(line).length > 0 && (
+                  <div className="text-[11px] font-semibold text-amber-700 leading-tight">
+                    Choose {lineMissingChoices(line).join(" and ")}
+                  </div>
+                )}
                 {lineModifierOptions(line.productId).length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setModLineKey(line.key)}
+                    onClick={() => {
+                      setFreshLineKey(null);
+                      setModLineKey(line.key);
+                    }}
                     className="mt-0.5 inline-flex items-center gap-1 rounded border border-emerald-600/40 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50"
                   >
                     <SlidersHorizontal className="size-3" />
@@ -708,10 +766,7 @@ export function PosTerminal() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => {
-                  store.addProduct(p);
-                  toast.message(p.name, { description: formatCurrency(p.price) });
-                }}
+                onClick={() => addToBill(p)}
                 className={cn(
                   "text-left rounded-md border border-slate-200 bg-white px-2 py-2",
                   "hover:border-emerald-600 hover:bg-emerald-50/60 active:scale-[0.98] transition-colors",
@@ -778,9 +833,10 @@ export function PosTerminal() {
 
       <ModifierDialog
         line={modLine}
-        category={modLineCategory}
-        options={modLineCategory ? getModifiersForCategory(modLineCategory) : []}
-        onClose={() => setModLineKey(null)}
+        target={modTarget}
+        options={modLine ? getModifiersForProduct(modTarget) : []}
+        fresh={!!modLineKey && modLineKey === freshLineKey}
+        onClose={closeModifierDialog}
         onApply={(key, mods) => store.setLineModifiers(key, mods)}
       />
 

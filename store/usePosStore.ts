@@ -30,6 +30,8 @@ type PosState = {
   checkoutKey: string | null;
 
   addProduct: (product: PosProduct) => void;
+  /** Always a new line (for items that need a choice first); returns its key. */
+  addProductLine: (product: PosProduct) => string;
   setQty: (key: string, qty: number) => void;
   removeLine: (key: string) => void;
   /** Replace a line's add-ons (merges into an identical line if one exists). */
@@ -126,6 +128,24 @@ export const usePosStore = create<PosState>()(
           };
           return { checkoutKey: null, lines: [...state.lines, line] };
         }),
+
+      addProductLine: (product) => {
+        const key = newKey();
+        const line: CartLine = {
+          key,
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          nameAlt: product.nameAlt,
+          unitPrice: product.price,
+          taxRate: product.taxRate,
+          taxInclusive: product.taxInclusive,
+          qty: 1,
+          modifiers: [],
+        };
+        set((state) => ({ checkoutKey: null, lines: [...state.lines, line] }));
+        return key;
+      },
 
       setLineModifiers: (key, modifiers) =>
         set((state) => {

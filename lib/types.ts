@@ -31,8 +31,12 @@ export interface PosModifier {
   nameAlt?: string | null;
   groupName: string;
   price: number;
-  /** Product categories it applies to (empty = all). */
+  /** Product categories it applies to (empty categories and productSkus = all). */
   categories: string[];
+  /** Specific items (SKU) it applies to, in addition to the categories. */
+  productSkus: string[];
+  /** A choice from this group must be made before billing the line. */
+  required: boolean;
   maxQty: number;
   exclusive: boolean;
   requiresCode?: string | null;

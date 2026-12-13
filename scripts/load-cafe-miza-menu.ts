@@ -67,6 +67,8 @@ async function loadSettings() {
         groupName: m.groupName,
         price: m.price,
         categories: m.categories,
+        productSkus: m.productSkus ?? [],
+        required: m.required ?? false,
         maxQty: m.maxQty,
         exclusive: m.exclusive ?? false,
         requiresCode: m.requiresCode ?? null,

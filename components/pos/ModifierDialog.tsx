@@ -2,7 +2,12 @@
 
 import { useMemo, useState } from "react";
 import type { CartLine, LineModifier, PosModifier } from "@/lib/types";
-import { modifiersUnitFils, resolveLineModifiers, unitPriceWithModifiers } from "@/lib/modifiers";
+import {
+  modifiersUnitFils,
+  resolveLineModifiers,
+  unitPriceWithModifiers,
+  type ModifierTarget,
+} from "@/lib/modifiers";
 import { fromFils, toFils } from "@/lib/tax/vat";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -17,16 +22,18 @@ import { Check, Minus, Plus } from "lucide-react";
 
 type Props = {
   line: CartLine | null;
-  /** Product category of the line. */
-  category: string;
-  /** Add-ons that apply to this line's category. */
+  /** The item on the line (category + SKU) — decides which add-ons apply. */
+  target: ModifierTarget;
+  /** Add-ons that apply to this item. */
   options: PosModifier[];
+  /** Just tapped and needs a choice: button says "Add to bill". */
+  fresh?: boolean;
   onClose: () => void;
   onApply: (key: string, modifiers: LineModifier[]) => void;
 };
 
 /** Pick add-ons for one bill line. Prices are per unit of the line. */
-export function ModifierDialog({ line, category, options, onClose, onApply }: Props) {
+export function ModifierDialog({ line, target, options, fresh, onClose, onApply }: Props) {
   return (
     <Dialog open={!!line} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-md p-0 gap-0 max-h-[90dvh] flex flex-col">
@@ -34,8 +41,9 @@ export function ModifierDialog({ line, category, options, onClose, onApply }: Pr
           <ModifierPicker
             key={line.key}
             line={line}
-            category={category}
+            target={target}
             options={options}
+            fresh={fresh}
             onClose={onClose}
             onApply={onApply}
           />
@@ -47,8 +55,9 @@ export function ModifierDialog({ line, category, options, onClose, onApply }: Pr
 
 function ModifierPicker({
   line,
-  category,
+  target,
   options,
+  fresh,
   onClose,
   onApply,
 }: Props & { line: CartLine }) {
@@ -98,7 +107,7 @@ function ModifierPicker({
     .filter(([, n]) => n > 0)
     .map(([id, n]) => ({ id, qty: n }));
   // Same rules the server enforces (requires / pick-one / max per unit)
-  const check = resolveLineModifiers(category, chosen, byId);
+  const check = resolveLineModifiers(target, chosen, byId);
   const ruleError = check.ok ? null : check.error;
 
   const baseAed = fromFils(toFils(line.unitPrice) - modifiersUnitFils(line.modifiers));
@@ -112,7 +121,7 @@ function ModifierPicker({
     <>
       <DialogHeader className="px-4 pt-4 pb-2 border-b">
         <DialogTitle className="text-base">
-          Add-ons · {line.name}
+          {fresh ? "Choose" : "Add-ons"} · {line.name}
           {line.qty > 1 && <span className="text-muted-foreground font-normal"> × {line.qty}</span>}
         </DialogTitle>
         <p className="text-xs text-muted-foreground">
@@ -130,6 +139,9 @@ function ModifierPicker({
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {group}
                 {mods.some((m) => m.exclusive) && <span className="normal-case font-normal"> · pick one</span>}
+                {mods.some((m) => m.required) && (
+                  <span className="normal-case font-semibold text-amber-700"> · required</span>
+                )}
                 {needsParent && <span className="normal-case font-normal"> · with meal</span>}
               </h3>
               <div className="grid gap-1.5">
@@ -223,7 +235,7 @@ function ModifierPicker({
             onClose();
           }}
         >
-          Apply
+          {fresh ? "Add to bill" : "Apply"}
         </Button>
       </DialogFooter>
     </>

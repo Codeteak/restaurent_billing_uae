@@ -39,15 +39,58 @@ export function formatModifierList(mods: ReadonlyArray<{ name: string; qty: numb
   return mods.map((m) => `+ ${formatModifier(m)}`).join(", ");
 }
 
-export function modifierAppliesTo(mod: Pick<PosModifier, "categories">, category: string): boolean {
-  return !mod.categories?.length || mod.categories.includes(category);
+/** The bill line an add-on is checked against. */
+export type ModifierTarget = { category: string; sku: string };
+
+/**
+ * Offered on this item? Listed categories OR listed item codes (SKU);
+ * with neither list it applies to every item.
+ */
+export function modifierAppliesTo(
+  mod: Pick<PosModifier, "categories" | "productSkus">,
+  target: ModifierTarget
+): boolean {
+  const cats = mod.categories ?? [];
+  const skus = mod.productSkus ?? [];
+  if (!cats.length && !skus.length) return true;
+  return cats.includes(target.category) || skus.includes(target.sku);
 }
 
-/** Active add-ons offered for a product category, in picker order. */
-export function modifiersForCategory(all: PosModifier[], category: string): PosModifier[] {
+/** Active add-ons offered for one item, in picker order. */
+export function modifiersForProduct(all: PosModifier[], target: ModifierTarget): PosModifier[] {
   return all
-    .filter((m) => m.isActive && modifierAppliesTo(m, category))
+    .filter((m) => m.isActive && modifierAppliesTo(m, target))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+}
+
+/**
+ * Required choice groups still missing on a line, e.g. ["Chips", "Chicken or beef"].
+ * A group counts only when it applies to the item and its parent (requiresCode) is picked:
+ * "Meal drink" is required only once "Make It Meal" is on the line.
+ */
+export function missingRequiredGroups(
+  target: ModifierTarget,
+  chosen: ReadonlyArray<{ id: string; qty: number }> | null | undefined,
+  catalog: Iterable<ModifierRule>
+): string[] {
+  const rules = [...catalog].filter((r) => r.isActive && modifierAppliesTo(r, target));
+  const pickedIds = new Set((chosen ?? []).filter((c) => c.qty > 0).map((c) => c.id));
+  const pickedCodes = new Set(rules.filter((r) => pickedIds.has(r.id)).map((r) => r.code));
+  const needed = new Map<string, boolean>(); // group → satisfied
+  for (const r of rules) {
+    if (!r.required) continue;
+    if (r.requiresCode && !pickedCodes.has(r.requiresCode)) continue;
+    needed.set(r.groupName, (needed.get(r.groupName) ?? false) || pickedIds.has(r.id));
+  }
+  for (const r of rules) {
+    if (needed.has(r.groupName) && pickedIds.has(r.id)) needed.set(r.groupName, true);
+  }
+  return [...needed].filter(([, ok]) => !ok).map(([g]) => g);
+}
+
+/** Does tapping this item need a choice first (a required group with no parent)? */
+export function needsChoiceOnAdd(all: PosModifier[], target: ModifierTarget): boolean {
+  return modifiersForProduct(all, target).some((m) => m.required && !m.requiresCode);
 }
 
 /** Read an OrderItem.modifiers JSON snapshot defensively. */
@@ -74,7 +117,18 @@ export function parseModifierSnapshot(json: unknown): LineModifier[] {
 
 export type ModifierRule = Pick<
   PosModifier,
-  "id" | "code" | "name" | "groupName" | "price" | "categories" | "maxQty" | "exclusive" | "requiresCode" | "isActive"
+  | "id"
+  | "code"
+  | "name"
+  | "groupName"
+  | "price"
+  | "categories"
+  | "productSkus"
+  | "required"
+  | "maxQty"
+  | "exclusive"
+  | "requiresCode"
+  | "isActive"
 >;
 
 /**
@@ -82,10 +136,12 @@ export type ModifierRule = Pick<
  * return priced snapshots. Same rules on POS (live hints) and server (authoritative).
  */
 export function resolveLineModifiers(
-  category: string,
+  target: ModifierTarget,
   chosen: ReadonlyArray<{ id: string; qty: number }> | null | undefined,
   catalog: ReadonlyMap<string, ModifierRule>
 ): { ok: true; modifiers: LineModifier[] } | { ok: false; error: string } {
+  const missing = missingRequiredGroups(target, chosen, catalog.values());
+  if (missing.length) return { ok: false, error: `Choose ${missing.join(" and ")}` };
   if (!chosen?.length) return { ok: true, modifiers: [] };
   if (chosen.length > MAX_LINE_MODIFIERS) {
     return { ok: false, error: `At most ${MAX_LINE_MODIFIERS} add-ons per item` };
@@ -101,8 +157,8 @@ export function resolveLineModifiers(
   for (const [id, qty] of qtyById) {
     const rule = catalog.get(id);
     if (!rule || !rule.isActive) return { ok: false, error: "Add-on not available — refresh the menu" };
-    if (!modifierAppliesTo(rule, category)) {
-      return { ok: false, error: `${rule.name} is not available for ${category}` };
+    if (!modifierAppliesTo(rule, target)) {
+      return { ok: false, error: `${rule.name} is not available for this item` };
     }
     if (qty > Math.max(1, rule.maxQty)) {
       return { ok: false, error: `${rule.name}: at most ${Math.max(1, rule.maxQty)}` };

@@ -120,8 +120,12 @@ model Modifier {
   /** Display group in the POS picker, e.g. "Add-ons", "Meal drink". */
   groupName   String   @default("Add-ons")
   price       Decimal  @db.Decimal(10, 2)
-  /** Product categories this applies to (empty = every category). */
+  /** Product categories this applies to. Empty categories AND productSkus = every item. */
   categories  String[]
+  /** Specific items (SKU) this applies to, in addition to the categories, e.g. only Loaded Chips. */
+  productSkus String[] @default([])
+  /** A choice from this group must be made before the line can be billed (e.g. which chips). */
+  required    Boolean  @default(false)
   /** Max per unit of the line (e.g. 3 extra patties). */
   maxQty      Int      @default(1)
   /** Only one option of this group may be picked per line. */

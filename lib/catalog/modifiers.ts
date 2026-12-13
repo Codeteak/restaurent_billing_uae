@@ -2,9 +2,10 @@
 
 import type { PosModifier } from "@/lib/types";
 import { getJson } from "@/lib/api/client";
-import { modifiersForCategory } from "@/lib/modifiers";
+import { modifiersForProduct, type ModifierTarget } from "@/lib/modifiers";
 
-const STORAGE_KEY = "uae-pos-modifiers-v1";
+// v2: add-ons carry productSkus + required
+const STORAGE_KEY = "uae-pos-modifiers-v2";
 
 let modifiers: PosModifier[] = readStored();
 let inflight: Promise<PosModifier[]> | null = null;
@@ -35,8 +36,8 @@ export function getModifiers(): PosModifier[] {
   return modifiers;
 }
 
-export function getModifiersForCategory(category: string): PosModifier[] {
-  return modifiersForCategory(modifiers, category);
+export function getModifiersForProduct(target: ModifierTarget): PosModifier[] {
+  return modifiersForProduct(modifiers, target);
 }
 
 export function subscribeModifiers(listener: () => void) {

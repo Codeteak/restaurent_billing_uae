@@ -241,9 +241,11 @@ type CartLineInput = {
 
 type AuthorizedLine = Omit<CartLineInput, "modifiers"> & { modifiers: LineModifier[] };
 
+/** The chosen add-ons plus every active required choice (to catch a missing one). */
 async function loadModifierRules(ids: string[]): Promise<Map<string, ModifierRule>> {
-  if (!ids.length) return new Map();
-  const rows = await prisma.modifier.findMany({ where: { id: { in: ids } } });
+  const rows = await prisma.modifier.findMany({
+    where: { OR: [...(ids.length ? [{ id: { in: ids } }] : []), { required: true, isActive: true }] },
+  });
   return new Map(
     rows.map((m) => [
       m.id,
@@ -254,6 +256,8 @@ async function loadModifierRules(ids: string[]): Promise<Map<string, ModifierRul
         groupName: m.groupName,
         price: decimalToNumber(m.price),
         categories: m.categories ?? [],
+        productSkus: m.productSkus ?? [],
+        required: m.required,
         maxQty: m.maxQty,
         exclusive: m.exclusive,
         requiresCode: m.requiresCode,
@@ -304,7 +308,7 @@ async function authorizeCartItems(
     if (!product) {
       return { ok: false, error: `Product not found or inactive: ${line.sku || line.name}` };
     }
-    const mods = resolveLineModifiers(product.category, line.modifiers, rules);
+    const mods = resolveLineModifiers({ category: product.category, sku: product.sku }, line.modifiers, rules);
     if (!mods.ok) return { ok: false, error: `${product.name}: ${mods.error}` };
     authorized.push({
       productId: product.id,

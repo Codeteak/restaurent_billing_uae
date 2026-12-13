@@ -17,6 +17,8 @@ type ModifierRow = {
   groupName: string;
   price: Prisma.Decimal;
   categories: string[];
+  productSkus: string[];
+  required: boolean;
   maxQty: number;
   exclusive: boolean;
   requiresCode: string | null;
@@ -33,6 +35,8 @@ function mapModifier(m: ModifierRow): PosModifier {
     groupName: m.groupName,
     price: decimalToNumber(m.price),
     categories: m.categories ?? [],
+    productSkus: m.productSkus ?? [],
+    required: m.required,
     maxQty: m.maxQty,
     exclusive: m.exclusive,
     requiresCode: m.requiresCode,
@@ -69,6 +73,8 @@ export async function upsertModifierAction(input: unknown) {
     groupName: sanitizeText(v.groupName, 40),
     price: v.price,
     categories: [...new Set(v.categories.map((c) => sanitizeText(c, 80)).filter(Boolean))],
+    productSkus: [...new Set(v.productSkus.map((c) => sanitizeText(c, 40)).filter(Boolean))],
+    required: v.required,
     maxQty: v.maxQty,
     exclusive: v.exclusive,
     requiresCode: v.requiresCode,

@@ -437,6 +437,8 @@ export const modifierInputSchema = z.object({
     .transform(roundAed)
     .pipe(z.number().min(0).max(10000)),
   categories: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  productSkus: z.array(z.string().trim().min(1).max(40)).max(100).default([]),
+  required: z.boolean().default(false),
   maxQty: z.coerce.number().int().min(1).max(20).default(1),
   exclusive: z.boolean().default(false),
   requiresCode: z

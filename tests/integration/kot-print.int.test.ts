@@ -95,7 +95,7 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     show("NEW KOT 80mm", k80);
 
     for (const k of [k56, k80]) {
-      expect(k).toContain("2x Classic Burg");
+      expect(k).toContain("2x Smash Burg");
       expect(k).toMatch(/\+ Add On Beef Patty with\s+Cheese \(each\)/);
       expect(k).toContain("+ Add On Chicken Patty x2");
       expect(k).toContain("+ Meal Drink: Sprite");
@@ -127,7 +127,7 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     const rev = renderKot(edited.order, settings("MM_80"), true, edited.kotDiffs);
     show("REVISED KOT 80mm", rev);
     expect(rev).toContain("REVISED KOT");
-    expect(rev).toMatch(/\[MORE\] 2->3x Classic Burg\s*\n\s+\+ Add On Beef Patty with Cheese \(each\)/);
+    expect(rev).toMatch(/\[MORE\] 2->3x Smash Burg\s*\n\s+\+ Add On Beef Patty with Cheese \(each\)/);
     expect(rev).toMatch(/\[CANCEL\] 1x Nashville Burg\s*\n\s+\+ Add On Chicken Patty x2\s*\n\s+\+ Make It Meal/);
     expect(rev).toMatch(/\[ADD\] 1x Nashville Burg\s*\n\s+\+ Add On Chicken Patty x2\s*\n/);
     expect(rev).toMatch(/\[CANCEL\] 1x Miza Burg\s*\n/);
@@ -138,5 +138,41 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     expect(rev.indexOf("[CANCEL]")).toBeLessThan(rev.indexOf("[ADD]"));
     // only plain ASCII reaches the printer
     expect(/^[\x00-\x7f]*$/.test(rev) && /^[\x00-\x7f]*$/.test(k56)).toBe(true);
+  });
+
+  it("required choices: refused without them, printed for the kitchen with them", async () => {
+    const noChoice = await createOrderAction({ ...base, items: [line("TR-01", 1)] });
+    expect(noChoice).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chips and Chicken or beef" });
+    const half = await createOrderAction({ ...base, items: [line("TR-01", 1, [["CHIPS_DORITOS", 1]])] });
+    expect(half).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chicken or beef" });
+    const noDip = await createOrderAction({ ...base, items: [line("TD-S4", 1)] });
+    expect(noDip.ok).toBe(false);
+    const mealNoDrink = await createOrderAction({ ...base, items: [line("CB-02", 1, [["MEAL", 1]])] });
+    expect(mealNoDrink).toEqual({ ok: false, error: "Miza Burg: Choose Meal drink" });
+    // chips choices are not offered on Slider Duo (same category)
+    const wrongItem = await createOrderAction({ ...base, items: [line("TR-02", 1, [["CHIPS_DORITOS", 1]])] });
+    expect(wrongItem.ok).toBe(false);
+    // patty add-on is not offered on the patty item itself
+    const pattyOnPatty = await createOrderAction({ ...base, items: [line("CB-A1", 1, [["ADD_CHICKEN_PATTY", 1]])] });
+    expect(pattyOnPatty.ok).toBe(false);
+
+    const ok = await createOrderAction({
+      ...base,
+      items: [
+        line("TR-01", 2, [["CHIPS_OMAN_CHIPS", 1], ["CHIPS_TOPPING_BEEF", 1]]),
+        line("TD-S4", 1, [["TENDER_DIP_SIGNATURE", 1]]),
+        line("WR-M1", 1, [["MEAL_ITEM_DRINK_FANTA", 1]]),
+        line("FR-04", 1),
+        line("TR-02", 1),
+      ],
+    });
+    if (!ok.ok) throw new Error(ok.error);
+    orderIds.push(ok.order.id);
+    expect(ok.order.grandTotal).toBe("174.00"); // 2×28 + 38 + 18 + 22 + 40 (choices included in price)
+    const k = renderKot(ok.order, settings("MM_56"), false);
+    show("NEW KOT 56mm — required choices", k);
+    expect(k).toMatch(/2x Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Oman Chips \(each\)\s*\n\s+\+ With Beef \(each\)/);
+    expect(k).toMatch(/1x Spicy Tender \(4 Strips\)\s*\n\s+\+ Dip: Signature/);
+    expect(k).toMatch(/1x Make It Meal \(Fries \+\s+Drink\)\s*\n\s+\+ Meal Drink: Fanta/);
   });
 });

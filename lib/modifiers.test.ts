@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   formatModifierList,
   modifierKey,
-  modifiersForCategory,
+  missingRequiredGroups,
+  modifiersForProduct,
+  needsChoiceOnAdd,
   parseModifierSnapshot,
   resolveLineModifiers,
   unitPriceWithModifiers,
@@ -16,12 +18,17 @@ const rule = (r: Partial<ModifierRule> & Pick<ModifierRule, "id" | "code" | "nam
   groupName: "Add-ons",
   price: 0,
   categories: [],
+  productSkus: [],
+  required: false,
   maxQty: 1,
   exclusive: false,
   requiresCode: null,
   isActive: true,
   ...r,
 });
+
+/** A bill line's item: category + SKU. */
+const T = (category: string, sku = "ANY-1") => ({ category, sku });
 
 const catalog = new Map<string, ModifierRule>(
   [
@@ -35,7 +42,7 @@ const catalog = new Map<string, ModifierRule>(
 
 describe("resolveLineModifiers", () => {
   it("prices add-ons from the catalog, not the client", () => {
-    const r = resolveLineModifiers("Beef Burgers", [{ id: "p", qty: 2 }, { id: "meal", qty: 1 }], catalog);
+    const r = resolveLineModifiers(T("Beef Burgers"), [{ id: "p", qty: 2 }, { id: "meal", qty: 1 }], catalog);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.modifiers.map((m) => [m.code, m.price, m.qty])).toEqual([
@@ -46,31 +53,89 @@ describe("resolveLineModifiers", () => {
   });
 
   it("rejects add-ons for the wrong category, over max, inactive or unknown", () => {
-    expect(resolveLineModifiers("Drinks", [{ id: "p", qty: 1 }], catalog).ok).toBe(false);
-    expect(resolveLineModifiers("Beef Burgers", [{ id: "p", qty: 4 }], catalog).ok).toBe(false);
-    expect(resolveLineModifiers("Beef Burgers", [{ id: "old", qty: 1 }], catalog).ok).toBe(false);
-    expect(resolveLineModifiers("Beef Burgers", [{ id: "nope", qty: 1 }], catalog).ok).toBe(false);
+    expect(resolveLineModifiers(T("Drinks"), [{ id: "p", qty: 1 }], catalog).ok).toBe(false);
+    expect(resolveLineModifiers(T("Beef Burgers"), [{ id: "p", qty: 4 }], catalog).ok).toBe(false);
+    expect(resolveLineModifiers(T("Beef Burgers"), [{ id: "old", qty: 1 }], catalog).ok).toBe(false);
+    expect(resolveLineModifiers(T("Beef Burgers"), [{ id: "nope", qty: 1 }], catalog).ok).toBe(false);
   });
 
   it("merges repeated ids before checking the max", () => {
-    const r = resolveLineModifiers("Beef Burgers", [{ id: "p", qty: 2 }, { id: "p", qty: 2 }], catalog);
+    const r = resolveLineModifiers(T("Beef Burgers"), [{ id: "p", qty: 2 }, { id: "p", qty: 2 }], catalog);
     expect(r.ok).toBe(false);
   });
 
   it("meal drink needs the meal and only one drink", () => {
-    expect(resolveLineModifiers("Wraps", [{ id: "coke", qty: 1 }], catalog).ok).toBe(false);
+    expect(resolveLineModifiers(T("Wraps"), [{ id: "coke", qty: 1 }], catalog).ok).toBe(false);
     expect(
-      resolveLineModifiers("Wraps", [{ id: "meal", qty: 1 }, { id: "coke", qty: 1 }, { id: "water", qty: 1 }], catalog).ok
+      resolveLineModifiers(T("Wraps"), [{ id: "meal", qty: 1 }, { id: "coke", qty: 1 }, { id: "water", qty: 1 }], catalog).ok
     ).toBe(false);
-    const ok = resolveLineModifiers("Wraps", [{ id: "meal", qty: 1 }, { id: "water", qty: 1 }], catalog);
+    const ok = resolveLineModifiers(T("Wraps"), [{ id: "meal", qty: 1 }, { id: "water", qty: 1 }], catalog);
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(unitPriceWithModifiers(38, ok.modifiers)).toBe(56);
   });
 
   it("no add-ons → empty list and unchanged price", () => {
-    const r = resolveLineModifiers("Drinks", [], catalog);
+    const r = resolveLineModifiers(T("Drinks"), [], catalog);
     expect(r).toEqual({ ok: true, modifiers: [] });
     expect(unitPriceWithModifiers(4, [])).toBe(4);
+  });
+});
+
+describe("item-specific and required choices", () => {
+  // Loaded Chips (TR-01): chips + chicken/beef must be chosen; Slider Duo (TR-02) same category, no choices.
+  // Make It Meal → its drink becomes required.
+  const req = new Map<string, ModifierRule>(
+    [
+      rule({ id: "dor", code: "CHIPS_DORITOS", name: "Chips: Doritos", groupName: "Chips", exclusive: true, required: true, productSkus: ["TR-01"] }),
+      rule({ id: "che", code: "CHIPS_CHEETOS", name: "Chips: Cheetos", groupName: "Chips", exclusive: true, required: true, productSkus: ["TR-01"] }),
+      rule({ id: "chk", code: "CHIPS_TOPPING_CHICKEN", name: "With Chicken", groupName: "Chicken or beef", exclusive: true, required: true, productSkus: ["TR-01"] }),
+      rule({ id: "bf", code: "CHIPS_TOPPING_BEEF", name: "With Beef", groupName: "Chicken or beef", exclusive: true, required: true, productSkus: ["TR-01"] }),
+      rule({ id: "meal", code: "MEAL", name: "Make It Meal", groupName: "Meal", price: 18, productSkus: ["CB-01"] }),
+      rule({ id: "md", code: "MD_COKE", name: "Meal Drink: Coca-Cola", groupName: "Meal drink", exclusive: true, required: true, requiresCode: "MEAL", productSkus: ["CB-01"] }),
+      rule({ id: "patty", code: "ADD_CHICKEN_PATTY", name: "Add On Chicken Patty", price: 5, maxQty: 3, productSkus: ["CB-01"] }),
+    ].map((r) => [r.id, r])
+  );
+  const chips = T("Trending & Sliders", "TR-01");
+  const slider = T("Trending & Sliders", "TR-02");
+  const burger = T("Chicken Burgers", "CB-01");
+  const pattyItem = T("Chicken Burgers", "CB-A1");
+
+  it("offers item-specific choices only on that item", () => {
+    const mods: PosModifier[] = [...req.values()].map((r, i) => ({ ...r, sortOrder: i }));
+    expect(modifiersForProduct(mods, slider)).toEqual([]);
+    expect(modifiersForProduct(mods, chips).map((m) => m.code)).toEqual([
+      "CHIPS_DORITOS", "CHIPS_CHEETOS", "CHIPS_TOPPING_CHICKEN", "CHIPS_TOPPING_BEEF",
+    ]);
+    // the patty add-on is not offered on the "Add On Chicken Patty" item itself
+    expect(modifiersForProduct(mods, pattyItem)).toEqual([]);
+    expect(needsChoiceOnAdd(mods, chips)).toBe(true);
+    expect(needsChoiceOnAdd(mods, burger)).toBe(false); // the meal drink only once the meal is picked
+    expect(needsChoiceOnAdd(mods, slider)).toBe(false);
+  });
+
+  it("refuses a line until every required choice is made", () => {
+    expect(missingRequiredGroups(chips, [], req.values())).toEqual(["Chips", "Chicken or beef"]);
+    const none = resolveLineModifiers(chips, [], req);
+    expect(none).toEqual({ ok: false, error: "Choose Chips and Chicken or beef" });
+    expect(resolveLineModifiers(chips, [{ id: "dor", qty: 1 }], req)).toEqual({ ok: false, error: "Choose Chicken or beef" });
+    expect(resolveLineModifiers(chips, [{ id: "dor", qty: 1 }, { id: "che", qty: 1 }, { id: "chk", qty: 1 }], req).ok).toBe(false);
+    const ok = resolveLineModifiers(chips, [{ id: "dor", qty: 1 }, { id: "bf", qty: 1 }], req);
+    expect(ok.ok && ok.modifiers.map((m) => m.name)).toEqual(["Chips: Doritos", "With Beef"]);
+    // a choice for another item is refused
+    expect(resolveLineModifiers(slider, [{ id: "dor", qty: 1 }], req).ok).toBe(false);
+  });
+
+  it("meal drink is required only when the meal is on the line", () => {
+    expect(resolveLineModifiers(burger, [], req).ok).toBe(true);
+    expect(resolveLineModifiers(burger, [{ id: "patty", qty: 2 }], req).ok).toBe(true);
+    expect(resolveLineModifiers(burger, [{ id: "meal", qty: 1 }], req)).toEqual({ ok: false, error: "Choose Meal drink" });
+    expect(resolveLineModifiers(burger, [{ id: "meal", qty: 1 }, { id: "md", qty: 1 }], req).ok).toBe(true);
+  });
+
+  it("a required choice that is switched off is not demanded", () => {
+    const off = new Map(req);
+    for (const id of ["dor", "che"]) off.set(id, { ...off.get(id)!, isActive: false });
+    expect(missingRequiredGroups(chips, [{ id: "chk", qty: 1 }], off.values())).toEqual([]);
   });
 });
 
@@ -100,7 +165,7 @@ describe("modifier helpers", () => {
   it("formats lists and filters by category", () => {
     expect(formatModifierList([{ name: "Patty", qty: 2 }, { name: "Meal", qty: 1 }])).toBe("+ Patty x2, + Meal");
     const mods: PosModifier[] = [...catalog.values()].map((r, i) => ({ ...r, sortOrder: i }));
-    expect(modifiersForCategory(mods, "Wraps").map((m) => m.code)).toEqual(["MEAL", "MD_COKE", "MD_WATER"]);
+    expect(modifiersForProduct(mods, T("Wraps")).map((m) => m.code)).toEqual(["MEAL", "MD_COKE", "MD_WATER"]);
   });
 });
 
