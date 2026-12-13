@@ -172,5 +172,11 @@ describe("activity log", () => {
     const onlyCashier = await listActivityAction({ userId: users.cashier.id });
     expect(onlyCashier.entries.every((e) => e.who === users.cashier.name)).toBe(true);
     await expect(listActivityAction({ from: "2026-12-10", to: "2026-12-01" })).rejects.toThrow(/Invalid range/);
+
+    // A maintenance note logged as ORDER_VOID without a bill is not shown as a cancelled bill
+    await prisma.auditLog.create({
+      data: { actorId: users.admin.id, action: "ORDER_VOID", entityType: "Order", reason: "maintenance note" },
+    });
+    expect((await mine("voids")).every((e) => !e.details.includes("Reason: maintenance note"))).toBe(true);
   });
 });

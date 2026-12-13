@@ -45,6 +45,8 @@ export async function listActivityAction(opts: {
       where: {
         action: { in: [...ACTIVITY_FILTERS[type]] },
         createdAt: { gte: start, lte: end },
+        // Real bill actions always point at a bill; maintenance notes do not
+        NOT: { action: { in: ["ORDER_EDIT", "ORDER_VOID", "ORDER_RETURN"] }, entityId: null },
         ...(opts.userId ? { actorId: opts.userId } : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
