@@ -5,6 +5,18 @@ const GS = 0x1d;
 
 export type EscPosCut = "partial" | "full" | "none";
 
+/** Symbols a code-page-437 thermal printer cannot print → plain ASCII look-alikes. */
+const PRINTER_SAFE: Record<string, string> = {
+  "↑": "^", "↓": "v", "→": "->", "←": "<-", "×": "x", "–": "-", "—": "-", "…": "...",
+  "‘": "'", "’": "'", "“": '"', "”": '"', "\u00a0": " ", "•": "*",
+};
+const PRINTER_SAFE_RE = new RegExp(`[${Object.keys(PRINTER_SAFE).join("")}]`, "g");
+
+/** Replace known symbols; other text (e.g. Arabic names) is passed through unchanged. */
+export function toPrinterText(text: string): string {
+  return text.replace(PRINTER_SAFE_RE, (c) => PRINTER_SAFE[c] ?? c);
+}
+
 /**
  * Encode receipt text as ESC/POS.
  * Professional POS: feed + partial cut between tickets; full cut optional on last.
@@ -18,7 +30,7 @@ export function encodeEscPos(
 
   const init = [ESC, 0x40];
   const alignLeft = [ESC, 0x61, 0x00];
-  const body = new TextEncoder().encode(text);
+  const body = new TextEncoder().encode(toPrinterText(text));
   const feeds = new Array(Math.max(0, feedLines)).fill(0x0a);
 
   // GS V 66 n = feed n units then partial cut; GS V 65 n = full cut

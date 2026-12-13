@@ -94,7 +94,7 @@ export const CAFE_MIZA_MODIFIERS: MenuModifier[] = [
   { code: "ADD_BEEF_PATTY", name: "Add On Beef Patty", groupName: "Add-ons", price: 5, categories: [CAT.beef], maxQty: 3, sortOrder: 11 },
   { code: "ADD_BEEF_PATTY_CHEESE", name: "Add On Beef Patty with Cheese", groupName: "Add-ons", price: 6, categories: [CAT.beef], maxQty: 3, sortOrder: 21 },
   // "MAKE IT MEAL — Add fries + drink 18 AED"
-  { code: "MEAL", name: "Make it Meal (Fries + Drink)", groupName: "Meal", price: 18, categories: MEAL_ITEMS, maxQty: 1, sortOrder: 30 },
+  { code: "MEAL", name: "Make It Meal (Fries + Drink)", groupName: "Meal", price: 18, categories: MEAL_ITEMS, maxQty: 1, sortOrder: 30 },
   // Which drink comes with the meal — tells the counter/kitchen, no extra charge
   ...MEAL_DRINKS.map((d, i) => ({
     code: `MEAL_DRINK_${d.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`,

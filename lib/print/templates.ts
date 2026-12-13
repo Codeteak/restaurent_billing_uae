@@ -61,6 +61,14 @@ function wrapText(text: string, width: number): string[] {
   return out;
 }
 
+/** Wrap with a hanging indent so a wrapped word never looks like a new line item. */
+function hangingWrap(text: string, width: number, firstIndent: string, restIndent: string): string[] {
+  return wrapText(text, width - restIndent.length).map((part, i) => (i === 0 ? firstIndent : restIndent) + part);
+}
+
+/** Add-ons are per dish: with 2+ of the dish, say "(each)" so the kitchen makes every one. */
+const eachLabel = (dishQty: number) => (dishQty > 1 ? " (each)" : "");
+
 /** Pad every line to the paper width; only over-long lines are clipped (keeps centering/indent). */
 function finishLines(lines: string[], width: number): string {
   return lines.map((l) => (l.length > width ? clip(l, width) : l).padEnd(width, " ")).join("\n");
@@ -79,14 +87,22 @@ type ReceiptItem = Pick<
   "name" | "qty" | "taxRate" | "lineBaseExclTax" | "lineTax" | "lineTotal"
 > & { nameAlt?: string | null; modifiers?: LineModifier[] };
 
-/** Per-unit add-on lines: "  + Extra Patty x2 (+10.00)" (prices omitted on KOT). */
-function modifierLines(width: number, mods: LineModifier[] | undefined, withPrice: boolean): string[] {
+/**
+ * Per-dish add-on lines: "  + Extra Patty x2 (each) (+10.00)" (prices omitted on KOT).
+ * Wrapped text hangs under the add-on name, not under the "+".
+ */
+function modifierLines(
+  width: number,
+  mods: LineModifier[] | undefined,
+  withPrice: boolean,
+  dishQty = 1
+): string[] {
   if (!mods?.length) return [];
   const out: string[] = [];
   for (const m of mods) {
-    const label = `+ ${formatModifier(m)}`;
+    const label = `+ ${formatModifier(m)}${eachLabel(dishQty)}`;
     const extra = m.price > 0 && withPrice ? ` (+${(m.price * m.qty).toFixed(2)})` : "";
-    for (const part of wrapText(`${label}${extra}`, width - 2)) out.push(`  ${part}`);
+    out.push(...hangingWrap(`${label}${extra}`, width, "  ", "    "));
   }
   return out;
 }
@@ -109,7 +125,7 @@ function itemBlock(width: number, item: ReceiptItem): string[] {
   const lines: string[] = [];
   lines.push(...wrapText(item.name, width));
   if (item.nameAlt) lines.push(...wrapText(item.nameAlt, width));
-  lines.push(...modifierLines(width, item.modifiers, true));
+  lines.push(...modifierLines(width, item.modifiers, true, item.qty));
   lines.push(columns(width, `${item.qty} x ${lineUnitGross(item)}`, money(item.lineTotal)));
   const vat = `  ${lineVatLabel(item)}`;
   if (vat.length <= leftRoom(width)) {
@@ -202,28 +218,37 @@ export function renderKot(
   lines.push(divider(w, "="));
 
   if (revised && diffs) {
-    for (const d of diffs.filter((x) => x.change !== "UNCHANGED")) {
+    // Cancellations first: the kitchen stops those before making the new ones.
+    const changed = diffs.filter((x) => x.change !== "UNCHANGED");
+    const ordered = [
+      ...changed.filter((x) => x.change === "REMOVED" || x.change === "DECREASED"),
+      ...changed.filter((x) => x.change === "ADDED" || x.change === "INCREASED"),
+    ];
+    for (const d of ordered) {
+      // Plain ASCII words: thermal printers (code page 437) cannot print arrows
       const tag =
         d.change === "ADDED"
-          ? "[+]"
+          ? "[ADD]"
           : d.change === "REMOVED"
-            ? "[-]"
+            ? "[CANCEL]"
             : d.change === "INCREASED"
-              ? "[↑]"
-              : "[↓]";
+              ? "[MORE]"
+              : "[LESS]";
       const qtyLabel =
-        d.previousQty != null && d.change !== "ADDED" && d.change !== "REMOVED"
-          ? `${d.previousQty}->${d.qty}`
-          : String(d.qty);
-      lines.push(...wrapText(`${tag} ${qtyLabel}x ${d.name}`, w));
+        d.change === "REMOVED"
+          ? String(d.previousQty ?? d.qty) // how many to stop, never "0x"
+          : d.previousQty != null && d.change !== "ADDED"
+            ? `${d.previousQty}->${d.qty}`
+            : String(d.qty);
+      lines.push(...hangingWrap(`${tag} ${qtyLabel}x ${d.name}`, w, "", "    "));
       if (d.nameAlt) lines.push(...wrapText(`  ${d.nameAlt}`, w));
-      lines.push(...modifierLines(w, d.modifiers, false));
+      lines.push(...modifierLines(w, d.modifiers, false, Math.max(d.qty, d.previousQty ?? 0)));
     }
   } else {
     for (const item of order.items) {
-      lines.push(...wrapText(`${item.qty}x ${item.name}`, w));
+      lines.push(...hangingWrap(`${item.qty}x ${item.name}`, w, "", "    "));
       if (item.nameAlt) lines.push(...wrapText(`  ${item.nameAlt}`, w));
-      lines.push(...modifierLines(w, item.modifiers, false));
+      lines.push(...modifierLines(w, item.modifiers, false, item.qty));
     }
   }
 
@@ -338,7 +363,7 @@ function itemsHtml(items: ReceiptItem[]): string {
         ${(item.modifiers ?? [])
           .map(
             (m) =>
-              `<div class="row small"><span>&nbsp;&nbsp;+ ${escapeHtml(formatModifier(m))}</span><span class="amt">${
+              `<div class="row small"><span>&nbsp;&nbsp;+ ${escapeHtml(formatModifier(m) + eachLabel(item.qty))}</span><span class="amt">${
                 m.price > 0 ? `+${(m.price * m.qty).toFixed(2)}` : ""
               }</span></div>`
           )
