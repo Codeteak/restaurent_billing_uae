@@ -14,7 +14,7 @@ import {
 } from "@/lib/auth/tokens";
 
 const PUBLIC = ["/login"];
-const ADMIN_ONLY = ["/products", "/reports", "/settings", "/api/reports"];
+const ADMIN_ONLY = ["/products", "/reports", "/settings", "/activity", "/api/reports", "/api/activity"];
 
 function applyCookies(target: NextResponse, from: NextResponse) {
   from.cookies.getAll().forEach((c) => target.cookies.set(c));

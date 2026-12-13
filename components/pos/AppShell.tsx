@@ -32,6 +32,7 @@ import {
   Settings,
   LogOut,
   UserRound,
+  History,
 } from "lucide-react";
 
 const nav = [
@@ -39,6 +40,7 @@ const nav = [
   { href: "/orders", label: "Orders", icon: ClipboardList, roles: ["ADMIN", "CASHIER"] },
   { href: "/products", label: "Products", icon: Package, roles: ["ADMIN"] },
   { href: "/reports", label: "Reports", icon: BarChart3, roles: ["ADMIN"] },
+  { href: "/activity", label: "Activity", icon: History, roles: ["ADMIN"] },
   { href: "/settings", label: "Settings", icon: Settings, roles: ["ADMIN"] },
 ];
 
