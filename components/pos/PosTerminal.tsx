@@ -16,6 +16,15 @@ import {
   type CatalogSyncProgress,
 } from "@/lib/catalog/memory";
 import { listActiveCategoriesAction } from "@/app/actions/products";
+import {
+  getModifiers,
+  getModifiersForCategory,
+  refreshModifiers,
+  subscribeModifiers,
+} from "@/lib/catalog/modifiers";
+import { formatModifierList } from "@/lib/modifiers";
+import { ModifierDialog } from "@/components/pos/ModifierDialog";
+import type { PosModifier } from "@/lib/types";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { setCachedOrderDetail, invalidateCachedOrderDetail } from "@/lib/orders/detail-cache";
@@ -30,7 +39,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
-import { ChevronDown, ChevronUp, Loader2, Minus, Plus, Search, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, Minus, Plus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 
 const GRID_PAGE = 60;
 const EXTRA_LABEL_TAGS = ["Delivery", "Service", "Tip", "Packing"] as const;
@@ -51,6 +60,12 @@ export function PosTerminal() {
   const [billDetailsOpen, setBillDetailsOpen] = useState(false);
   const [pending, start] = useTransition();
   const defaultCategorySet = useRef(false);
+  /** Set synchronously on submit — blocks a second Ctrl+Enter / tap before `pending` renders. */
+  const submittingRef = useRef(false);
+  /** Latest submitBill for the Ctrl+Enter listener (registered once). */
+  const submitRef = useRef<() => void>(() => {});
+  const [modifierCatalog, setModifierCatalog] = useState<PosModifier[]>(() => getModifiers());
+  const [modLineKey, setModLineKey] = useState<string | null>(null);
 
   const store = usePosStore();
   const chargeTaxRate = settings?.defaultTaxRate ?? 5;
@@ -131,10 +146,16 @@ export function PosTerminal() {
 
     const unsub = subscribeCatalog(applyCatalog);
     const unsubSync = subscribeCatalogSync(setSyncProgress);
+    const unsubMods = subscribeModifiers(() => setModifierCatalog(getModifiers()));
+    setModifierCatalog(getModifiers());
+    refreshModifiers().catch(() => {
+      /* keep the last cached add-ons */
+    });
     return () => {
       cancelled = true;
       unsub();
       unsubSync();
+      unsubMods();
     };
   }, []);
 
@@ -147,12 +168,11 @@ export function PosTerminal() {
       if (e.key === "Escape") setCartOpen(false);
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        if (usePosStore.getState().canCheckout()) submitBill();
+        if (usePosStore.getState().canCheckout()) submitRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const filtered = useMemo(
@@ -170,16 +190,30 @@ export function PosTerminal() {
   const showGridSkeleton = !catalogReady || categoryPending;
 
   const submitBill = () => {
+    if (submittingRef.current) return;
     const payload = store.getCreatePayload();
     if (!payload.ok) {
       toast.error(payload.error);
       return;
     }
+    submittingRef.current = true;
     start(async () => {
-      const editingId = store.editingOrderId;
-      const res = editingId
-        ? await editOrderAction({ ...(payload.payload as object), orderId: editingId })
-        : await createOrderAction(payload.payload);
+      const editingId = usePosStore.getState().editingOrderId;
+      let res: Awaited<ReturnType<typeof createOrderAction>> | Awaited<ReturnType<typeof editOrderAction>>;
+      try {
+        res = editingId
+          ? await editOrderAction({ ...(payload.payload as object), orderId: editingId })
+          : await createOrderAction(payload.payload);
+      } catch {
+        // Network drop / server timeout: the bill may or may not be saved. The cart and its
+        // checkout id are kept, so pressing Create Bill again returns the saved bill, never a copy.
+        toast.error("Connection problem — bill not confirmed. Press Create Bill again to retry.", {
+          duration: 8000,
+        });
+        return;
+      } finally {
+        submittingRef.current = false;
+      }
 
       if (!res.ok) {
         toast.error(res.error);
@@ -206,6 +240,10 @@ export function PosTerminal() {
               }
             : undefined,
         });
+      } else if ("replay" in res && res.replay) {
+        toast.success(
+          `Bill ${res.order.orderNumber} was already saved · Token #${res.order.tokenNumber}`
+        );
       } else {
         toast.success(`Bill ${res.order.orderNumber} · Token #${res.order.tokenNumber}`);
       }
@@ -230,6 +268,17 @@ export function PosTerminal() {
         }
       }
     });
+  };
+
+  // Keyboard shortcut always calls the latest submit (fresh settings / store)
+  submitRef.current = submitBill;
+
+  const modLine = modLineKey ? store.lines.find((l) => l.key === modLineKey) ?? null : null;
+  const modLineCategory = modLine ? getProductById(modLine.productId)?.category ?? "" : "";
+  const lineModifierOptions = (productId: string) => {
+    const category = getProductById(productId)?.category;
+    if (!category) return [];
+    return modifierCatalog.length ? getModifiersForCategory(category) : [];
   };
 
   const cartPanel = (opts?: { showClose?: boolean }) => (
@@ -301,6 +350,21 @@ export function PosTerminal() {
                     {line.nameAlt}
                   </div>
                 ) : null}
+                {line.modifiers?.length ? (
+                  <div className="text-[11px] text-emerald-800 leading-tight line-clamp-2">
+                    {formatModifierList(line.modifiers)}
+                  </div>
+                ) : null}
+                {lineModifierOptions(line.productId).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setModLineKey(line.key)}
+                    className="mt-0.5 inline-flex items-center gap-1 rounded border border-emerald-600/40 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <SlidersHorizontal className="size-3" />
+                    {line.modifiers?.length ? "Change add-ons" : "Add-ons"}
+                  </button>
+                )}
                 <div className="text-[11px] text-muted-foreground tabular-nums">
                   {formatCurrency(fromFils(tax.unitBaseFils + tax.unitTaxFils))}
                   {!line.taxInclusive && line.taxRate > 0 && (
@@ -711,6 +775,14 @@ export function PosTerminal() {
           Bill · {totals.itemCount} items · {formatCurrency(totals.grandTotal)}
         </Button>
       </div>
+
+      <ModifierDialog
+        line={modLine}
+        category={modLineCategory}
+        options={modLineCategory ? getModifiersForCategory(modLineCategory) : []}
+        onClose={() => setModLineKey(null)}
+        onApply={(key, mods) => store.setLineModifiers(key, mods)}
+      />
 
       <Sheet open={cartOpen} onOpenChange={setCartOpen}>
         <SheetContent

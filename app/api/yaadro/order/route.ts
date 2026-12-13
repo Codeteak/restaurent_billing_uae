@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { OrderDTO } from "@/lib/types";
 import { normalizeCustomerPhone } from "@/lib/validation";
 import { getSession } from "@/lib/auth/session";
+import { formatModifierList } from "@/lib/modifiers";
 
 export const preferredRegion = "hnd1";
 
@@ -33,7 +34,9 @@ export async function POST(request: Request) {
     const phone = order.customerPhone ? normalizeCustomerPhone(order.customerPhone) : "";
 
     const items = (order.items || []).map((item) => ({
-      item_name: item.name,
+      item_name: item.modifiers?.length
+        ? `${item.name} ${formatModifierList(item.modifiers)}`
+        : item.name,
       quantity: item.qty,
       price: Number(item.unitPrice),
       totalamount: Number(item.lineTotal),

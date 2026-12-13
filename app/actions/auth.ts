@@ -9,6 +9,25 @@ import { loginSchema, pinSwitchSchema } from "@/lib/validation";
 import { sanitizeText } from "@/lib/sanitize";
 import type { SessionUser } from "@/lib/types";
 
+type CashierRow = { id: string; name: string; email: string; role: SessionUser["role"]; pinHash: string | null };
+
+/**
+ * All cashiers whose PIN matches. More than one match means a shared PIN, which
+ * would log in the wrong person — refuse it instead of picking the first.
+ */
+async function cashiersMatchingPin(pin: string): Promise<CashierRow[]> {
+  const cashiers = await prisma.user.findMany({
+    where: { role: "CASHIER", isActive: true, pinHash: { not: null } },
+    select: { id: true, name: true, email: true, role: true, pinHash: true },
+  });
+  const checks = await Promise.all(
+    cashiers.map(async (c) => (c.pinHash && (await verifyPin(pin, c.pinHash)) ? c : null))
+  );
+  return checks.filter((c): c is CashierRow => c !== null);
+}
+
+const SHARED_PIN_ERROR = "This PIN is shared by more than one cashier — ask the admin to change it";
+
 async function clientIpKey(prefix: string): Promise<string> {
   const h = await headers();
   const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
@@ -72,31 +91,28 @@ export async function cashierLoginAction(input: { pin: string }) {
   const rl = rateLimit(await clientIpKey("login:cashier-pin"), 15, 60_000);
   if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
-  const cashiers = await prisma.user.findMany({
-    where: { role: "CASHIER", isActive: true, pinHash: { not: null } },
-  });
+  const matches = await cashiersMatchingPin(parsed.data.pin);
+  if (matches.length > 1) return { ok: false as const, error: SHARED_PIN_ERROR };
 
-  for (const c of cashiers) {
-    if (!c.pinHash) continue;
-    if (await verifyPin(parsed.data.pin, c.pinHash)) {
-      const sessionUser: SessionUser = {
-        id: c.id,
-        name: c.name,
-        email: c.email,
-        role: c.role,
-      };
-      await createSession(sessionUser);
-      await prisma.auditLog.create({
-        data: {
-          actorId: c.id,
-          action: "LOGIN",
-          entityType: "User",
-          entityId: c.id,
-          reason: "cashier_pin_login",
-        },
-      });
-      return { ok: true as const, user: sessionUser };
-    }
+  const c = matches[0];
+  if (c) {
+    const sessionUser: SessionUser = {
+      id: c.id,
+      name: c.name,
+      email: c.email,
+      role: c.role,
+    };
+    await createSession(sessionUser);
+    await prisma.auditLog.create({
+      data: {
+        actorId: c.id,
+        action: "LOGIN",
+        entityType: "User",
+        entityId: c.id,
+        reason: "cashier_pin_login",
+      },
+    });
+    return { ok: true as const, user: sessionUser };
   }
   return { ok: false as const, error: "Invalid cashier PIN" };
 }
@@ -128,31 +144,28 @@ export async function switchCashierAction(input: { pin: string }) {
   const rlIp = rateLimit(await clientIpKey("pin-switch-ip"), 30, 60_000);
   if (!rlIp.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
-  const cashiers = await prisma.user.findMany({
-    where: { role: "CASHIER", isActive: true, pinHash: { not: null } },
-  });
+  const matches = await cashiersMatchingPin(parsed.data.pin);
+  if (matches.length > 1) return { ok: false as const, error: SHARED_PIN_ERROR };
 
-  for (const c of cashiers) {
-    if (!c.pinHash) continue;
-    if (await verifyPin(parsed.data.pin, c.pinHash)) {
-      const sessionUser: SessionUser = {
-        id: c.id,
-        name: c.name,
-        email: c.email,
-        role: c.role,
-      };
-      await createSession(sessionUser);
-      await prisma.auditLog.create({
-        data: {
-          actorId: c.id,
-          action: "USER_SWITCH",
-          entityType: "User",
-          entityId: c.id,
-          reason: "PIN switch",
-        },
-      });
-      return { ok: true as const, user: sessionUser };
-    }
+  const c = matches[0];
+  if (c) {
+    const sessionUser: SessionUser = {
+      id: c.id,
+      name: c.name,
+      email: c.email,
+      role: c.role,
+    };
+    await createSession(sessionUser);
+    await prisma.auditLog.create({
+      data: {
+        actorId: c.id,
+        action: "USER_SWITCH",
+        entityType: "User",
+        entityId: c.id,
+        reason: "PIN switch",
+      },
+    });
+    return { ok: true as const, user: sessionUser };
   }
   return { ok: false as const, error: "Invalid PIN" };
 }

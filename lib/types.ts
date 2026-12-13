@@ -23,6 +23,32 @@ export interface PosProduct {
   updatedAt: string;
 }
 
+/** Add-on as offered by the POS picker. */
+export interface PosModifier {
+  id: string;
+  code: string;
+  name: string;
+  nameAlt?: string | null;
+  groupName: string;
+  price: number;
+  /** Product categories it applies to (empty = all). */
+  categories: string[];
+  maxQty: number;
+  exclusive: boolean;
+  requiresCode?: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+/** Add-on chosen on a bill line — price is per unit of the line. */
+export interface LineModifier {
+  id: string;
+  code?: string;
+  name: string;
+  price: number;
+  qty: number;
+}
+
 export interface CartLine {
   key: string;
   productId: string;
@@ -33,6 +59,8 @@ export interface CartLine {
   taxRate: number;
   taxInclusive: boolean;
   qty: number;
+  /** Chosen add-ons; unitPrice already includes them. */
+  modifiers?: LineModifier[];
 }
 
 export interface ShopSettingsDTO {
@@ -72,6 +100,8 @@ export interface OrderItemDTO {
   lineBaseExclTax: string;
   lineTax: string;
   lineTotal: string;
+  /** Add-on snapshot (unitPrice includes them). */
+  modifiers?: LineModifier[];
 }
 
 /** Slim row for order history list (no line items). */
@@ -124,5 +154,7 @@ export interface KotLineDiff {
   nameAlt?: string | null;
   qty: number;
   previousQty?: number;
+  /** Add-on names for the kitchen ("Extra Patty x2"). */
+  modifiers?: LineModifier[];
   change: "ADDED" | "INCREASED" | "DECREASED" | "REMOVED" | "UNCHANGED";
 }

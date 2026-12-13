@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { ModifiersAdmin } from "@/components/pos/ModifiersAdmin";
 import {
   bulkUpsertProductsAction,
   previewBulkProductsAction,
@@ -70,6 +71,7 @@ export function ProductsClient() {
   } | null>(null);
   const [pendingRows, setPendingRows] = useState<unknown[]>([]);
   const [pending, start] = useTransition();
+  const [modifiersOpen, setModifiersOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
 
   const refreshFromDexie = useCallback(async () => {
@@ -282,6 +284,9 @@ export function ProductsClient() {
               </Button>
             ))}
           </div>
+          <Button variant="outline" className="h-11" onClick={() => setModifiersOpen(true)}>
+            Add-ons
+          </Button>
           <Button variant="outline" className="h-11" onClick={() => downloadTemplate("csv")}>
             CSV Template
           </Button>
@@ -635,6 +640,7 @@ export function ProductsClient() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ModifiersAdmin open={modifiersOpen} onOpenChange={setModifiersOpen} />
     </div>
   );
 }

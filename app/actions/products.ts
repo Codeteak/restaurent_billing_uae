@@ -94,6 +94,8 @@ export async function syncProductsAction(
   products: PosProduct[];
   serverTime: string;
   nextCursor: string | null;
+  /** First page only: all products on the server (lets clients detect deletions). */
+  totalCount?: number;
 }> {
   await requireSession();
   const opts =
@@ -103,8 +105,11 @@ export async function syncProductsAction(
   const since = opts.sinceIso ? new Date(opts.sinceIso) : null;
   const sinceOk = since && !Number.isNaN(since.getTime()) ? since : null;
   const cursor = opts.cursor ?? null;
+  // Watermark taken before the read (with slack for app-server clock skew) so a product
+  // saved while this page is being read is fetched again next time instead of skipped.
+  const serverTime = new Date(Date.now() - 30_000).toISOString();
 
-  const products = await prisma.product.findMany({
+  const productsQuery = prisma.product.findMany({
     where: sinceOk ? { updatedAt: { gt: sinceOk } } : undefined,
     orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
     take: SYNC_PAGE + 1,
@@ -122,6 +127,10 @@ export async function syncProductsAction(
       updatedAt: true,
     },
   });
+  const [products, totalCount] = await Promise.all([
+    productsQuery,
+    cursor ? Promise.resolve(undefined) : prisma.product.count(),
+  ]);
 
   const hasMore = products.length > SYNC_PAGE;
   const page = hasMore ? products.slice(0, SYNC_PAGE) : products;
@@ -130,8 +139,9 @@ export async function syncProductsAction(
     products: page.map((p) =>
       mapProduct({ ...p, description: null })
     ),
-    serverTime: new Date().toISOString(),
+    serverTime,
     nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
+    totalCount,
   };
 }
 

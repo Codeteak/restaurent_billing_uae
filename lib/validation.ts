@@ -353,6 +353,17 @@ export const cartLineSchema = z.object({
   taxRate: z.number().min(0).max(100),
   taxInclusive: z.boolean(),
   qty: z.number().int().positive().max(999),
+  /** Chosen add-ons — server re-prices them from the Modifier catalog. */
+  modifiers: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        qty: z.number().int().positive().max(20),
+      })
+    )
+    .max(20)
+    .optional()
+    .default([]),
 });
 
 const optionalChargeAed = z.coerce.number().min(0).max(500).default(0).transform(roundAed);
@@ -366,6 +377,8 @@ const cartItems = z
   .max(MAX_CART_LINES, `A bill can have at most ${MAX_CART_LINES} lines — split the order`);
 
 export const createOrderSchema = z.object({
+  /** One id per checkout attempt — a retry returns the already-saved bill. */
+  clientRequestId: z.string().min(8).max(64).optional().nullable(),
   customerName: z.string().max(120).optional().nullable(),
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
@@ -406,6 +419,34 @@ export const processReturnSchema = z.object({
 export const voidOrderSchema = z.object({
   orderId: z.string().min(1),
   reason: z.string().min(3).max(500),
+});
+
+export const modifierInputSchema = z.object({
+  id: z.string().optional().nullable(),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(40)
+    .transform((v) => v.toUpperCase().replace(/[^A-Z0-9_-]+/g, "_")),
+  name: z.string().trim().min(1).max(80),
+  nameAlt: z.string().max(80).optional().nullable(),
+  groupName: z.string().trim().min(1).max(40).default("Add-ons"),
+  price: z.coerce
+    .number()
+    .transform(roundAed)
+    .pipe(z.number().min(0).max(10000)),
+  categories: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  maxQty: z.coerce.number().int().min(1).max(20).default(1),
+  exclusive: z.boolean().default(false),
+  requiresCode: z
+    .string()
+    .max(40)
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim().toUpperCase() : null)),
+  sortOrder: z.coerce.number().int().min(0).max(10000).default(0),
+  isActive: z.boolean().default(true),
 });
 
 export const settingsSchema = z.object({

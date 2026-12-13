@@ -6,7 +6,12 @@ import { getJson } from "@/lib/api/client";
 
 const SYNC_THROTTLE_MS = 60_000;
 
-type SyncPage = { products: PosProduct[]; serverTime: string; nextCursor: string | null };
+type SyncPage = {
+  products: PosProduct[];
+  serverTime: string;
+  nextCursor: string | null;
+  totalCount?: number;
+};
 
 let memoryProducts: PosProduct[] = [];
 /** Active + inactive, admin sort — lets /products paint synchronously on revisit. */
@@ -146,11 +151,13 @@ export function syncCatalogFromServer(opts?: {
 
 async function runCatalogSync(opts?: {
   force?: boolean;
+  /** Internal: second pass after a deletion was detected. */
+  full?: boolean;
 }): Promise<{ count: number; skipped?: boolean }> {
   if (!posDb) return { count: 0 };
 
   const meta = await posDb.syncMeta.get("catalog");
-  const since = meta?.catalogLastSync ?? null;
+  const since = opts?.full ? null : meta?.catalogLastSync ?? null;
 
   if (!opts?.force && since) {
     const age = Date.now() - new Date(since).getTime();
@@ -163,6 +170,7 @@ async function runCatalogSync(opts?: {
   let total = 0;
   let serverTime = new Date().toISOString();
   let pages = 0;
+  let serverTotal: number | undefined;
 
   setSyncProgress({
     syncing: true,
@@ -186,6 +194,7 @@ async function runCatalogSync(opts?: {
       );
       serverTime = page.serverTime;
       pages += 1;
+      if (pages === 1) serverTotal = page.totalCount;
 
       if (page.products.length) {
         await posDb.products.bulkPut(page.products);
@@ -205,6 +214,11 @@ async function runCatalogSync(opts?: {
     }
 
     await posDb.syncMeta.put({ id: "catalog", catalogLastSync: serverTime });
+    // Delta sync can't see hard-deleted products: if the local copy has more rows
+    // than the server, rebuild it from scratch once.
+    if (since && serverTotal !== undefined && (await posDb.products.count()) !== serverTotal) {
+      return runCatalogSync({ force: true, full: true });
+    }
     await hydrateCatalogFromDexie();
     return { count: total };
   } finally {

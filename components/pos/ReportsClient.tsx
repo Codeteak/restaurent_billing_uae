@@ -42,7 +42,7 @@ const PAYMENT_ROWS = [
   { key: "cash", label: "Cash" },
   { key: "returns", label: "Returns" },
 ] as const;
-const analyticsCache = createSessionCache<Analytics>("reports-products", 8);
+const analyticsCache = createSessionCache<Analytics>("reports-products-v2", 8);
 
 /** Relative presets are keyed by today's Dubai date so caches roll over at midnight. */
 function rangeKey(p: ReportPreset, from: string, to: string) {
@@ -180,9 +180,17 @@ export function ReportsClient() {
           p.sharePct.toFixed(2),
         ])
       );
+      if (analytics.addons?.length) {
+        rows.push(
+          [],
+          ["Add-on", "Units", "Gross (incl. VAT)"],
+          ...analytics.addons.map((a) => [a.name, a.units, a.gross.toFixed(2)])
+        );
+      }
     }
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    // BOM so Excel opens the file as UTF-8 (Arabic names stay readable)
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -529,6 +537,35 @@ export function ReportsClient() {
                       </td>
                     </tr>
                   )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {analytics && !loadingAnalytics && mode === "top" && (analytics.addons?.length ?? 0) > 0 && (
+            <div className="rounded-xl border overflow-auto">
+              <div className="px-3 pt-3 pb-1">
+                <h3 className="font-semibold text-sm">Add-ons sold</h3>
+                <p className="text-xs text-muted-foreground">
+                  Already included in the product totals above (net of returns, incl. VAT).
+                </p>
+              </div>
+              <table className="w-full text-sm min-w-[420px]">
+                <thead className="bg-muted/50 text-left">
+                  <tr>
+                    <th className="p-3">Add-on</th>
+                    <th className="p-3">Units</th>
+                    <th className="p-3">Gross (incl. VAT)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analytics.addons.map((a) => (
+                    <tr key={a.code} className="border-t">
+                      <td className="p-3">{a.name}</td>
+                      <td className="p-3">{a.units}</td>
+                      <td className="p-3">{formatCurrency(a.gross)}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

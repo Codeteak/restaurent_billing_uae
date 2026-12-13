@@ -2,7 +2,9 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { CartLine, PaymentMethod, PosProduct } from "@/lib/types";
+import type { CartLine, LineModifier, PaymentMethod, PosProduct } from "@/lib/types";
+import { modifierKey, modifiersUnitFils, unitPriceWithModifiers } from "@/lib/modifiers";
+import { toFils } from "@/lib/tax/vat";
 import { calcLineTax, fromFils, sumOrderTaxWithCharges } from "@/lib/tax/vat";
 import {
   CUSTOMER_HELPER,
@@ -21,10 +23,17 @@ type PosState = {
   extraChargeLabel: string;
   editingOrderId: string | null;
   customerError: string | null;
+  /**
+   * Id of the current checkout attempt. Kept while the cart is unchanged so a retry
+   * after a lost response returns the saved bill; any cart change starts a new one.
+   */
+  checkoutKey: string | null;
 
   addProduct: (product: PosProduct) => void;
   setQty: (key: string, qty: number) => void;
   removeLine: (key: string) => void;
+  /** Replace a line's add-ons (merges into an identical line if one exists). */
+  setLineModifiers: (key: string, modifiers: LineModifier[]) => void;
   setCustomerName: (v: string) => void;
   setCustomerPhone: (v: string) => void;
   setKitchenNotes: (v: string) => void;
@@ -87,14 +96,19 @@ export const usePosStore = create<PosState>()(
       extraChargeLabel: "",
       editingOrderId: null,
       customerError: null,
+      checkoutKey: null,
 
       addProduct: (product) =>
         set((state) => {
-          const existing = state.lines.find((l) => l.productId === product.id);
+          // A tap adds the plain item; customised lines stay separate
+          const existing = state.lines.find(
+            (l) => l.productId === product.id && !l.modifiers?.length
+          );
           if (existing) {
             return {
+              checkoutKey: null,
               lines: state.lines.map((l) =>
-                l.productId === product.id ? { ...l, qty: l.qty + 1 } : l
+                l.key === existing.key ? { ...l, qty: l.qty + 1 } : l
               ),
             };
           }
@@ -108,26 +122,59 @@ export const usePosStore = create<PosState>()(
             taxRate: product.taxRate,
             taxInclusive: product.taxInclusive,
             qty: 1,
+            modifiers: [],
           };
-          return { lines: [...state.lines, line] };
+          return { checkoutKey: null, lines: [...state.lines, line] };
+        }),
+
+      setLineModifiers: (key, modifiers) =>
+        set((state) => {
+          const line = state.lines.find((l) => l.key === key);
+          if (!line) return {};
+          const clean = modifiers.filter((m) => m.qty > 0);
+          // unitPrice carries the old add-ons — strip them to get the item price back
+          const baseAed = (toFils(line.unitPrice) - modifiersUnitFils(line.modifiers)) / 100;
+          const updated: CartLine = {
+            ...line,
+            modifiers: clean,
+            unitPrice: unitPriceWithModifiers(baseAed, clean),
+          };
+          const sig = modifierKey(clean);
+          const twin = state.lines.find(
+            (l) => l.key !== key && l.productId === line.productId && modifierKey(l.modifiers) === sig
+          );
+          if (twin) {
+            return {
+              checkoutKey: null,
+              lines: state.lines
+                .filter((l) => l.key !== key)
+                .map((l) => (l.key === twin.key ? { ...l, qty: l.qty + line.qty } : l)),
+            };
+          }
+          return {
+            checkoutKey: null,
+            lines: state.lines.map((l) => (l.key === key ? updated : l)),
+          };
         }),
 
       setQty: (key, qty) =>
         set((state) => ({
+          checkoutKey: null,
           lines: state.lines
             .map((l) => (l.key === key ? { ...l, qty: Math.max(0, Math.floor(qty)) } : l))
             .filter((l) => l.qty > 0),
         })),
 
-      removeLine: (key) => set((state) => ({ lines: state.lines.filter((l) => l.key !== key) })),
+      removeLine: (key) =>
+        set((state) => ({ checkoutKey: null, lines: state.lines.filter((l) => l.key !== key) })),
 
-      setCustomerName: (v) => set({ customerName: v, customerError: null }),
-      setCustomerPhone: (v) => set({ customerPhone: v, customerError: null }),
-      setKitchenNotes: (v) => set({ kitchenNotes: v }),
-      setPaymentMethod: (v) => set({ paymentMethod: v }),
-      setPackagingChargeAed: (v) => set({ packagingChargeAed: clampCharge(v) }),
-      setExtraChargeAed: (v) => set({ extraChargeAed: clampCharge(v) }),
-      setExtraChargeLabel: (v) => set({ extraChargeLabel: v.slice(0, 60) }),
+      setCustomerName: (v) => set({ customerName: v, customerError: null, checkoutKey: null }),
+      setCustomerPhone: (v) => set({ customerPhone: v, customerError: null, checkoutKey: null }),
+      setKitchenNotes: (v) => set({ kitchenNotes: v, checkoutKey: null }),
+      setPaymentMethod: (v) => set({ paymentMethod: v, checkoutKey: null }),
+      setPackagingChargeAed: (v) => set({ packagingChargeAed: clampCharge(v), checkoutKey: null }),
+      setExtraChargeAed: (v) => set({ extraChargeAed: clampCharge(v), checkoutKey: null }),
+      setExtraChargeLabel: (v) => set({ extraChargeLabel: v.slice(0, 60), checkoutKey: null }),
 
       loadForEdit: (payload) =>
         set({
@@ -141,6 +188,7 @@ export const usePosStore = create<PosState>()(
           extraChargeLabel: payload.extraChargeLabel || "",
           lines: payload.lines,
           customerError: null,
+          checkoutKey: null,
         }),
 
       resetCart: () =>
@@ -155,6 +203,7 @@ export const usePosStore = create<PosState>()(
           extraChargeLabel: "",
           editingOrderId: null,
           customerError: null,
+          checkoutKey: null,
         }),
 
       syncLinesFromCatalog: (getProduct) => {
@@ -165,8 +214,9 @@ export const usePosStore = create<PosState>()(
         const next = s.lines.map((l) => {
           const p = getProduct(l.productId);
           if (!p || !p.isActive) return l;
+          const unitPrice = unitPriceWithModifiers(p.price, l.modifiers);
           if (
-            l.unitPrice === p.price &&
+            l.unitPrice === unitPrice &&
             l.taxRate === p.taxRate &&
             l.taxInclusive === p.taxInclusive &&
             l.name === p.name &&
@@ -177,7 +227,7 @@ export const usePosStore = create<PosState>()(
           changed = true;
           return {
             ...l,
-            unitPrice: p.price,
+            unitPrice,
             taxRate: p.taxRate,
             taxInclusive: p.taxInclusive,
             name: p.name,
@@ -185,7 +235,7 @@ export const usePosStore = create<PosState>()(
             sku: p.sku,
           };
         });
-        if (changed) set({ lines: next });
+        if (changed) set({ lines: next, checkoutKey: null });
       },
 
       canCheckout: () => get().getCheckoutBlockReason() === null,
@@ -248,9 +298,15 @@ export const usePosStore = create<PosState>()(
           set({ customerError: customer.message || CUSTOMER_HELPER });
           return { ok: false, error: customer.message || CUSTOMER_HELPER };
         }
+        let checkoutKey = s.checkoutKey;
+        if (!s.editingOrderId && !checkoutKey) {
+          checkoutKey = newKey();
+          set({ checkoutKey });
+        }
         return {
           ok: true,
           payload: {
+            ...(s.editingOrderId ? {} : { clientRequestId: checkoutKey }),
             customerName: customer.name ?? null,
             customerPhone: customer.phone ?? null,
             kitchenNotes: s.kitchenNotes || null,
@@ -267,6 +323,7 @@ export const usePosStore = create<PosState>()(
               taxRate: l.taxRate,
               taxInclusive: l.taxInclusive,
               qty: l.qty,
+              modifiers: (l.modifiers ?? []).map((m) => ({ id: m.id, qty: m.qty })),
             })),
           },
         };
@@ -284,6 +341,7 @@ export const usePosStore = create<PosState>()(
         extraChargeAed: s.extraChargeAed,
         extraChargeLabel: s.extraChargeLabel,
         editingOrderId: s.editingOrderId,
+        checkoutKey: s.checkoutKey,
       }),
     }
   )

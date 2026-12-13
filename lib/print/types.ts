@@ -1,4 +1,4 @@
-import type { KotLineDiff, OrderDTO, PaperWidth, PrintMode, ShopSettingsDTO } from "@/lib/types";
+import type { KotLineDiff, LineModifier, OrderDTO, PaperWidth, PrintMode, ShopSettingsDTO } from "@/lib/types";
 
 export type PrintJobKind = "CUSTOMER" | "KOT" | "REVISED_KOT" | "RETURN" | "Z_REPORT";
 
@@ -6,6 +6,7 @@ export type PrintJobKind = "CUSTOMER" | "KOT" | "REVISED_KOT" | "RETURN" | "Z_RE
 export interface ReturnPrintLine {
   name: string;
   nameAlt?: string | null;
+  modifiers?: LineModifier[];
   qty: number;
   taxRate: string;
   lineBaseExclTax: string;

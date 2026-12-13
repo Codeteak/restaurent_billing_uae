@@ -1,9 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { formatModifierList } from "@/lib/modifiers";
+import { isWithinEditWindow } from "@/lib/orders/return-policy";
 import { useRouter } from "next/navigation";
+import { getCurrentUser } from "@/app/actions/auth";
 import { processReturnAction, voidOrderAction } from "@/app/actions/orders";
 import { getJson } from "@/lib/api/client";
+import type { SessionUser } from "@/lib/types";
 import {
   getCachedOrdersList,
   ordersListKey,
@@ -134,7 +138,13 @@ export function OrdersClient() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [listLoading, setListLoading] = useState(() => !initialList);
   const [refreshing, setRefreshing] = useState(false);
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const canVoid = user?.role === "ADMIN";
   const detailReqSeq = useRef(0);
+
+  useEffect(() => {
+    getCurrentUser().then(setUser);
+  }, []);
 
   const reqSeq = useRef(0);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -614,6 +624,11 @@ export function OrdersClient() {
                                 {i.nameAlt}
                               </div>
                             )}
+                            {i.modifiers?.length ? (
+                              <div className="text-xs text-emerald-800">
+                                {formatModifierList(i.modifiers)}
+                              </div>
+                            ) : null}
                           </div>
                           <div>{formatCurrency(Number(i.lineTotal))}</div>
                         </div>
@@ -674,7 +689,13 @@ export function OrdersClient() {
                     selected.items.length === 0 ||
                     selected.status === "VOID" ||
                     selected.status === "RETURNED" ||
-                    selected.status === "PARTIALLY_RETURNED"
+                    selected.status === "PARTIALLY_RETURNED" ||
+                    !isWithinEditWindow(selected.createdAt)
+                  }
+                  title={
+                    isWithinEditWindow(selected.createdAt)
+                      ? undefined
+                      : "Older than 12 hours — use Process Return"
                   }
                   onClick={() => {
                     loadForEdit({
@@ -696,13 +717,14 @@ export function OrdersClient() {
                         taxRate: Number(i.taxRate),
                         taxInclusive: i.taxInclusive,
                         qty: i.qty,
+                        modifiers: i.modifiers ?? [],
                       })),
                     });
                     setSelected(null);
                     router.push("/pos");
                   }}
                 >
-                  Edit Order
+                  {isWithinEditWindow(selected.createdAt) ? "Edit Order" : "Edit Order (12h passed)"}
                 </Button>
                 <Button
                   className="h-11 w-full"
@@ -718,20 +740,22 @@ export function OrdersClient() {
                 >
                   Process Return
                 </Button>
-                <Button
-                  className="h-11 w-full"
-                  variant="destructive"
-                  disabled={
-                    detailLoading ||
-                    !!detailError ||
-                    selected.status === "VOID" ||
-                    selected.status === "RETURNED" ||
-                    selected.status === "PARTIALLY_RETURNED"
-                  }
-                  onClick={() => setVoidOpen(true)}
-                >
-                  Void Order
-                </Button>
+                {canVoid && (
+                  <Button
+                    className="h-11 w-full"
+                    variant="destructive"
+                    disabled={
+                      detailLoading ||
+                      !!detailError ||
+                      selected.status === "VOID" ||
+                      selected.status === "RETURNED" ||
+                      selected.status === "PARTIALLY_RETURNED"
+                    }
+                    onClick={() => setVoidOpen(true)}
+                  >
+                    Void Order
+                  </Button>
+                )}
               </DialogFooter>
             </>
           )}
@@ -789,7 +813,10 @@ export function OrdersClient() {
               return (
                 <div key={i.id} className="flex items-center justify-between gap-2">
                   <div className="text-sm flex-1 min-w-0">
-                    {i.name}{" "}
+                    {i.name}
+                    {i.modifiers?.length ? (
+                      <span className="text-emerald-800"> {formatModifierList(i.modifiers)}</span>
+                    ) : null}{" "}
                     <span className="text-muted-foreground">
                       (remaining {remaining}
                       {(i.returnedQty || 0) > 0 ? `, returned ${i.returnedQty}` : ""})
@@ -899,11 +926,17 @@ export function OrdersClient() {
                   return;
                 }
                 start(async () => {
-                  const res = await processReturnAction({
-                    orderId: selected.id,
-                    returnReason: reason.trim() || "",
-                    items,
-                  });
+                  let res: Awaited<ReturnType<typeof processReturnAction>>;
+                  try {
+                    res = await processReturnAction({
+                      orderId: selected.id,
+                      returnReason: reason.trim() || "",
+                      items,
+                    });
+                  } catch {
+                    toast.error("Connection problem — return not confirmed. Reopen the order to check before retrying.");
+                    return;
+                  }
                   if (!res.ok) {
                     toast.error(res.error);
                     return;
@@ -979,7 +1012,13 @@ export function OrdersClient() {
               onClick={() =>
                 start(async () => {
                   if (!selected) return;
-                  const res = await voidOrderAction({ orderId: selected.id, reason });
+                  let res: Awaited<ReturnType<typeof voidOrderAction>>;
+                  try {
+                    res = await voidOrderAction({ orderId: selected.id, reason });
+                  } catch {
+                    toast.error("Connection problem — void not confirmed. Reopen the order to check.");
+                    return;
+                  }
                   if (!res.ok) {
                     toast.error(res.error);
                     return;

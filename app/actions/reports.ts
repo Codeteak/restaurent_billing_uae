@@ -99,6 +99,13 @@ type SkuAggRow = {
   gross_denom: unknown;
 };
 
+type AddonRow = {
+  code: string;
+  name: string;
+  units: number | bigint;
+  gross: unknown;
+};
+
 type SlowRow = {
   sku: string;
   name: string;
@@ -449,7 +456,7 @@ export async function getProductAnalyticsAction(input: {
   await requireRole(["ADMIN"]);
   const { start, end } = parseReportInput(input);
 
-  const [skuRows, slowRows] = await Promise.all([
+  const [skuRows, slowRows, addonRows] = await Promise.all([
     prisma.$queryRaw<SkuAggRow[]>`
       WITH sold AS (
         SELECT oi.sku,
@@ -514,6 +521,50 @@ export async function getProductAnalyticsAction(input: {
       ORDER BY p.category ASC, p.name ASC
       LIMIT ${PRODUCT_UI_CAP}
     `,
+    // Add-ons: units = add-on qty × line qty (sold on sale date − returned on return date).
+    // Gross is VAT-inclusive at the line's rate, like the item it was added to.
+    prisma.$queryRaw<AddonRow[]>`
+      WITH sold AS (
+        SELECT COALESCE(m->>'code', m->>'name') AS code,
+               MAX(m->>'name') AS name,
+               SUM((m->>'qty')::int * oi.qty)::int AS units,
+               SUM(ROUND((m->>'price')::numeric * (m->>'qty')::int * oi.qty, 2)) AS gross
+        FROM "OrderItem" oi
+        JOIN "Order" o ON o.id = oi."orderId"
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(oi.modifiers) = 'array' THEN oi.modifiers ELSE '[]'::jsonb END
+        ) m
+        WHERE o."createdAt" >= ${start}
+          AND o."createdAt" <= ${end}
+          AND o.status <> 'VOID'
+        GROUP BY 1
+      ),
+      ret AS (
+        SELECT COALESCE(m->>'code', m->>'name') AS code,
+               MAX(m->>'name') AS name,
+               SUM((m->>'qty')::int * ri.qty)::int AS units,
+               SUM(ROUND((m->>'price')::numeric * (m->>'qty')::int * ri.qty, 2)) AS gross
+        FROM "ReturnItem" ri
+        JOIN "Return" r ON r.id = ri."returnId"
+        JOIN "Order" o ON o.id = r."orderId"
+        JOIN "OrderItem" oi ON oi.id = ri."orderItemId"
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(oi.modifiers) = 'array' THEN oi.modifiers ELSE '[]'::jsonb END
+        ) m
+        WHERE r."createdAt" >= ${start}
+          AND r."createdAt" <= ${end}
+          AND o.status <> 'VOID'
+        GROUP BY 1
+      )
+      SELECT COALESCE(s.code, t.code) AS code,
+             COALESCE(s.name, t.name) AS name,
+             (COALESCE(s.units, 0) - COALESCE(t.units, 0))::int AS units,
+             (COALESCE(s.gross, 0) - COALESCE(t.gross, 0)) AS gross
+      FROM sold s
+      FULL OUTER JOIN ret t ON t.code = s.code
+      ORDER BY units DESC, name ASC
+      LIMIT ${PRODUCT_UI_CAP}
+    `,
   ]);
 
   const productRows = skuRows.map((p) => ({
@@ -545,10 +596,18 @@ export async function getProductAnalyticsAction(input: {
     sharePct: 0,
   }));
 
+  const addons = addonRows.map((a) => ({
+    code: a.code,
+    name: a.name,
+    units: num(a.units),
+    gross: num(a.gross),
+  }));
+
   return {
     range: { start: start.toISOString(), end: end.toISOString() },
     products,
     slowMovers,
+    addons,
   };
 }
 

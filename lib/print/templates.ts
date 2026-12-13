@@ -1,4 +1,5 @@
-import type { KotLineDiff, OrderDTO, ShopSettingsDTO } from "@/lib/types";
+import type { KotLineDiff, LineModifier, OrderDTO, ShopSettingsDTO } from "@/lib/types";
+import { formatModifier } from "@/lib/modifiers";
 import { CHARS_PER_LINE, isNarrowPaper, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
@@ -76,7 +77,19 @@ type ReturnTotals = NonNullable<PrintJob["returnTotals"]>;
 type ReceiptItem = Pick<
   OrderDTO["items"][number],
   "name" | "qty" | "taxRate" | "lineBaseExclTax" | "lineTax" | "lineTotal"
-> & { nameAlt?: string | null };
+> & { nameAlt?: string | null; modifiers?: LineModifier[] };
+
+/** Per-unit add-on lines: "  + Extra Patty x2 (+10.00)" (prices omitted on KOT). */
+function modifierLines(width: number, mods: LineModifier[] | undefined, withPrice: boolean): string[] {
+  if (!mods?.length) return [];
+  const out: string[] = [];
+  for (const m of mods) {
+    const label = `+ ${formatModifier(m)}`;
+    const extra = m.price > 0 && withPrice ? ` (+${(m.price * m.qty).toFixed(2)})` : "";
+    for (const part of wrapText(`${label}${extra}`, width - 2)) out.push(`  ${part}`);
+  }
+  return out;
+}
 
 /**
  * Unit price printed VAT-inclusive (|lineTotal| / qty) so `qty × unit = line total`
@@ -96,6 +109,7 @@ function itemBlock(width: number, item: ReceiptItem): string[] {
   const lines: string[] = [];
   lines.push(...wrapText(item.name, width));
   if (item.nameAlt) lines.push(...wrapText(item.nameAlt, width));
+  lines.push(...modifierLines(width, item.modifiers, true));
   lines.push(columns(width, `${item.qty} x ${lineUnitGross(item)}`, money(item.lineTotal)));
   const vat = `  ${lineVatLabel(item)}`;
   if (vat.length <= leftRoom(width)) {
@@ -203,11 +217,13 @@ export function renderKot(
           : String(d.qty);
       lines.push(...wrapText(`${tag} ${qtyLabel}x ${d.name}`, w));
       if (d.nameAlt) lines.push(...wrapText(`  ${d.nameAlt}`, w));
+      lines.push(...modifierLines(w, d.modifiers, false));
     }
   } else {
     for (const item of order.items) {
       lines.push(...wrapText(`${item.qty}x ${item.name}`, w));
       if (item.nameAlt) lines.push(...wrapText(`  ${item.nameAlt}`, w));
+      lines.push(...modifierLines(w, item.modifiers, false));
     }
   }
 
@@ -319,6 +335,14 @@ function itemsHtml(items: ReceiptItem[]): string {
       <div class="item">
         <div class="item-name">${escapeHtml(item.name)}</div>
         ${item.nameAlt ? `<div class="item-alt" dir="rtl">${escapeHtml(item.nameAlt)}</div>` : ""}
+        ${(item.modifiers ?? [])
+          .map(
+            (m) =>
+              `<div class="row small"><span>&nbsp;&nbsp;+ ${escapeHtml(formatModifier(m))}</span><span class="amt">${
+                m.price > 0 ? `+${(m.price * m.qty).toFixed(2)}` : ""
+              }</span></div>`
+          )
+          .join("")}
         <div class="row">
           <span class="muted">${item.qty}&nbsp;×&nbsp;${lineUnitGross(item)}</span>
           <span class="amt">${Number(item.lineTotal).toFixed(2)}</span>

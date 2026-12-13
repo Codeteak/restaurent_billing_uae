@@ -107,6 +107,34 @@ model Product {
   @@index([name])
 }
 
+/**
+ * Add-ons / modifiers (extra patty, make it a meal, meal drink…).
+ * Priced per unit of the line they are attached to, taxed like that product.
+ */
+model Modifier {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  nameAlt     String?
+  /** Display group in the POS picker, e.g. "Add-ons", "Meal drink". */
+  groupName   String   @default("Add-ons")
+  price       Decimal  @db.Decimal(10, 2)
+  /** Product categories this applies to (empty = every category). */
+  categories  String[]
+  /** Max per unit of the line (e.g. 3 extra patties). */
+  maxQty      Int      @default(1)
+  /** Only one option of this group may be picked per line. */
+  exclusive   Boolean  @default(false)
+  /** Only allowed when the modifier with this code is also on the line. */
+  requiresCode String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
+}
+
 model Order {
   id               String        @id @default(cuid())
   orderNumber      String        @unique
@@ -132,6 +160,8 @@ model Order {
   updatedAt        DateTime      @updatedAt
   createdById      String
   updatedById      String?
+  /** Client checkout attempt id — a retried create returns the same order instead of a duplicate. */
+  clientRequestId  String?       @unique
 
   createdBy User        @relation("OrderCreatedBy", fields: [createdById], references: [id])
   updatedBy User?       @relation("OrderUpdatedBy", fields: [updatedById], references: [id])
@@ -163,6 +193,11 @@ model OrderItem {
   lineBaseExclTax Decimal @db.Decimal(12, 2)
   lineTax         Decimal @db.Decimal(12, 2)
   lineTotal       Decimal @db.Decimal(12, 2)
+  /**
+   * Add-on snapshot [{ id, code, name, price, qty }] (price per unit, same VAT
+   * treatment as the product). unitPrice already includes Σ price × qty.
+   */
+  modifiers       Json?
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 

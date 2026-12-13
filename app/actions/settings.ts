@@ -49,7 +49,7 @@ async function loadShopSettingsRow(): Promise<ShopSettingsDTO> {
 
 const getCachedShopSettings = unstable_cache(
   async () => loadShopSettingsRow(),
-  ["shop-settings-default"],
+  ["shop-settings-default-v2"],
   { tags: [SHOP_SETTINGS_TAG], revalidate: 3600 }
 );
 
