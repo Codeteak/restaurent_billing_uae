@@ -32,8 +32,8 @@ vi.mock("next/cache", () => ({
 }));
 vi.mock("react", async (orig) => ({ ...(await orig<typeof import("react")>()), cache: <T,>(fn: T) => fn }));
 
-const { createOrderAction, editOrderAction } = await import("@/app/actions/orders");
-const { renderKot, renderCustomerReceipt, renderPrintJobHtml } = await import("@/lib/print/templates");
+const { createOrderAction, editOrderAction, processReturnAction } = await import("@/app/actions/orders");
+const { renderKot, renderCustomerReceipt, renderPrintJob, renderPrintJobHtml } = await import("@/lib/print/templates");
 const { encodeEscPos } = await import("@/lib/print/escpos");
 
 const prisma = new PrismaClient();
@@ -229,5 +229,68 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     expect(html).toContain("+ Meal Drink: Sprite</div>");
     expect(html).toMatch(/Smash Burg <span class="muted">39\.00<\/span>/);
     expect(html).toContain("267.00");
+  });
+
+  it("return receipt (credit note) shows returned add-ons and refund amounts", async () => {
+    const sale = await createOrderAction({
+      ...base,
+      packagingChargeAed: 2,
+      items: [
+        line("BB-01", 2, [["ADD_BEEF_PATTY_CHEESE", 1], ["MEAL", 1], ["MEAL_DRINK_SPRITE", 1]]),
+        line("TR-01", 1, [["CHIPS_CHEETOS", 1], ["CHIPS_TOPPING_BEEF", 1]]),
+        line("TD-S2", 1, [["TENDER_DIP_KETCHUP", 1]]),
+      ],
+    });
+    if (!sale.ok) throw new Error(sale.error);
+    orderIds.push(sale.order.id);
+    expect(sale.order.grandTotal).toBe("202.00"); // 2×63 + 50 + 24 + packaging 2
+    const smash = sale.order.items.find((i) => i.sku === "BB-01")!;
+    const chips = sale.order.items.find((i) => i.sku === "TR-01")!;
+    const tender = sale.order.items.find((i) => i.sku === "TD-S2")!;
+
+    // The Orders screen builds the print job exactly like this (OrdersClient)
+    const job = (res: Extract<Awaited<ReturnType<typeof processReturnAction>>, { ok: true }>, reason: string) => ({
+      kind: "RETURN" as const,
+      order: res.order,
+      settings: { ...settings("MM_56"), shopNameAr: "كافيه ميزا" },
+      returnTotals: { ...res.returnTotals, reason, returnId: res.returnId, returnedAt: res.order.updatedAt, lines: res.returnTotals.lines },
+    });
+
+    // 1) Partial: 1 of 2 Smash Burgers (with its add-ons) — refund 63
+    const r1 = await processReturnAction({ orderId: sale.order.id, returnReason: "Cold", items: [{ orderItemId: smash.id, qty: 1 }] });
+    if (!r1.ok) throw new Error(r1.error);
+    const t1 = renderPrintJob(job(r1, "Cold"));
+    show("RETURN 1 (partial) 56mm", t1);
+    expect(t1).toContain("TAX CREDIT NOTE");
+    expect(t1).toMatch(/Smash Burg 39\.00\s*\n\s+\+ Add On Beef Patty with\s+Cheese \+6\.00\s*\n\s+\+ Make It Meal \(Fries \+\s+Drink\) \+18\.00\s*\n\s+\+ Meal Drink: Sprite\s*\n\s*1 x 63\.00\s+-63\.00/);
+    expect(t1).toMatch(/REFUND AED\s+-63\.00/);
+    expect(t1).not.toMatch(/Packaging/); // charges are refunded only with the last item
+
+    // 2) The rest: 1 Smash, chips, tender + packaging 2 → 63 + 50 + 24 + 2 = 139
+    const r2 = await processReturnAction({
+      orderId: sale.order.id,
+      returnReason: "",
+      items: [{ orderItemId: smash.id, qty: 1 }, { orderItemId: chips.id, qty: 1 }, { orderItemId: tender.id, qty: 1 }],
+    });
+    if (!r2.ok) throw new Error(r2.error);
+    const j2 = job(r2, "No reason provided");
+    const t2 = renderPrintJob(j2);
+    show("RETURN 2 (rest of the bill) 56mm", t2);
+    expect(t2).toMatch(/Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Cheetos\s*\n\s+\+ With Beef\s*\n\s*1 x 50\.00\s+-50\.00/);
+    expect(t2).toMatch(/Spicy Tender \(2 Strips\)\s*\n\s+\+ Dip: Ketchup\s*\n\s*1 x 24\.00\s+-24\.00/);
+    expect(t2).toMatch(/Packaging\s+-2\.00/);
+    expect(t2).toMatch(/REFUND AED\s+-139\.00/);
+    // both refunds = the whole bill
+    expect(Number(r1.returnTotals.grandTotal) + Number(r2.returnTotals.grandTotal)).toBe(-202);
+
+    // Bluetooth bytes: no Arabic, plain ASCII
+    const printed = new TextDecoder().decode(encodeEscPos(t2, { cut: "none", feedLines: 0 }).slice(5));
+    expect(/^[\x00-\x7f]*$/.test(printed)).toBe(true);
+    expect(printed).toContain("TAX CREDIT NOTE");
+    // Browser print
+    const html = renderPrintJobHtml(j2);
+    expect(html).toContain("+ Chips: Cheetos</div>");
+    expect(html).toMatch(/Smash Burg <span class="muted">39\.00<\/span>/);
+    expect(html).toContain("-139.00");
   });
 });
