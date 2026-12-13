@@ -241,10 +241,13 @@ type CartLineInput = {
 
 type AuthorizedLine = Omit<CartLineInput, "modifiers"> & { modifiers: LineModifier[] };
 
-/** The chosen add-ons plus every active required choice (to catch a missing one). */
+/**
+ * The chosen add-ons plus every active one (a few dozen rows): needed to catch a missing
+ * required choice and to name a missing main option ("needs Make It Meal").
+ */
 async function loadModifierRules(ids: string[]): Promise<Map<string, ModifierRule>> {
   const rows = await prisma.modifier.findMany({
-    where: { OR: [...(ids.length ? [{ id: { in: ids } }] : []), { required: true, isActive: true }] },
+    where: { OR: [...(ids.length ? [{ id: { in: ids } }] : []), { isActive: true }] },
   });
   return new Map(
     rows.map((m) => [
