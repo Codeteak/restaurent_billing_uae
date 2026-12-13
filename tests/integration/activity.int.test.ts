@@ -35,6 +35,7 @@ const { createOrderAction, editOrderAction, voidOrderAction, processReturnAction
   "@/app/actions/orders"
 );
 const { listActivityAction } = await import("@/app/actions/activity");
+const { shopTime } = await import("@/lib/audit/describe");
 
 const prisma = new PrismaClient();
 const TAG = `ACT${Date.now().toString(36).toUpperCase()}`;
@@ -114,11 +115,14 @@ describe("activity log", () => {
       `${users.cashier.name} changed bill ${created.order.orderNumber} (token ${created.order.tokenNumber}).`
     );
     expect(e.details).toEqual([
+      `Bill was made by ${users.cashier.name} at ${shopTime(new Date(created.order.createdAt))}`,
       "Added 2 × Miza Burg (with Add-on Patty)",
       "Removed 1 × Miza Burg",
       "Removed 1 × Coca-Cola",
       "Payment: Cash → Card",
       "Bill total: AED 42.00 → AED 86.00",
+      "Items before: 1 × Miza Burg — AED 38.00; 1 × Coca-Cola — AED 4.00",
+      "Items now: 2 × Miza Burg (with Add-on Patty) — AED 86.00",
     ]);
   });
 
@@ -139,7 +143,13 @@ describe("activity log", () => {
     expect(e.summary).toBe(
       `${users.admin.name} cancelled bill ${created.order.orderNumber} (token ${created.order.tokenNumber}). AED 8.00 was removed from sales.`
     );
-    expect(e.details).toEqual(["Reason: Customer left", "Was paid by cash", "Customer: Ali"]);
+    expect(e.details).toEqual([
+      "Reason: Customer left",
+      "Items: 2 × Coca-Cola — AED 8.00",
+      "Was paid by cash",
+      `Bill was made by ${users.cashier.name} at ${shopTime(new Date(created.order.createdAt))}`,
+      "Customer: Ali",
+    ]);
   });
 
   it("returns are logged with items and refund; editing a returned bill is refused", async () => {
@@ -155,7 +165,14 @@ describe("activity log", () => {
     expect(e.summary).toBe(
       `${users.cashier.name} returned items from bill ${created.order.orderNumber} (token ${created.order.tokenNumber}). Refund AED 38.00.`
     );
-    expect(e.details).toEqual(["1 × Miza Burg", "No reason given"]);
+    expect(e.details).toEqual([
+      "1 × Miza Burg — AED 38.00",
+      "Refund paid back by cash",
+      "Bill total was AED 80.00; the rest stays sold",
+      `Bill was made by ${users.cashier.name} at ${shopTime(new Date(created.order.createdAt))}`,
+      "Customer: Ali",
+      "No reason given",
+    ]);
 
     const blocked = await editOrderAction({ ...base, orderId: created.order.id, items: [line(cola, 1)] });
     expect(blocked.ok).toBe(false);

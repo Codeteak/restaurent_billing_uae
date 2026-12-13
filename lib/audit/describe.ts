@@ -5,6 +5,7 @@ import { formatModifier } from "@/lib/modifiers";
 /** Log types shown on the Activity page. */
 export const ACTIVITY_ACTIONS = [
   "LOGIN",
+  "LOGIN_FAILED",
   "USER_SWITCH",
   "LOGOUT",
   "ORDER_EDIT",
@@ -15,14 +16,14 @@ export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
 export const ACTIVITY_FILTERS = {
   all: ACTIVITY_ACTIONS,
-  logins: ["LOGIN", "USER_SWITCH", "LOGOUT"],
+  logins: ["LOGIN", "LOGIN_FAILED", "USER_SWITCH", "LOGOUT"],
   edits: ["ORDER_EDIT"],
   voids: ["ORDER_VOID"],
   returns: ["ORDER_RETURN"],
 } as const satisfies Record<string, readonly ActivityAction[]>;
 export type ActivityFilter = keyof typeof ACTIVITY_FILTERS;
 
-export type ActivityKind = "login" | "switch" | "logout" | "edit" | "void" | "return";
+export type ActivityKind = "login" | "failed" | "switch" | "logout" | "edit" | "void" | "return";
 
 export interface ActivityEntry {
   id: string;
@@ -82,6 +83,35 @@ function withAddons(mods: unknown): string {
     .filter((m) => str(m.name))
     .map((m) => formatModifier({ name: String(m.name), qty: num(m.qty) ?? 1 }));
   return names.length ? ` (with ${names.join(", ")})` : "";
+}
+
+/** "2 × Zinger Burger (with Add On Chicken Patty) — AED 44.00" */
+function itemLine(i: Obj): string {
+  const line = `${num(i.qty) ?? 1} × ${str(i.name) ?? "Item"}${withAddons(i.modifiers)}`;
+  return i.lineTotal != null ? `${line} — ${aed(i.lineTotal)}` : line;
+}
+
+function itemList(v: unknown): string | null {
+  if (!Array.isArray(v) || !v.length) return null;
+  return v.map((i) => itemLine(obj(i))).join("; ");
+}
+
+/** Device / IP lines for login rows. */
+function whereLines(after: Obj): string[] {
+  const out: string[] = [];
+  if (str(after.device)) out.push(`Device: ${str(after.device)}`);
+  if (str(after.ip)) out.push(`IP address: ${str(after.ip)}`);
+  return out;
+}
+
+function madeLine(o: Obj): string | null {
+  const by = str(o.billMadeBy);
+  const atIso = str(o.billMadeAt);
+  const at = atIso && !Number.isNaN(Date.parse(atIso)) ? shopTime(new Date(atIso)) : null;
+  if (by && at) return `Bill was made by ${by} at ${at}`;
+  if (by) return `Bill was made by ${by}`;
+  if (at) return `Bill was made at ${at}`;
+  return null;
 }
 
 function billRef(order: string | null, token: number | null): string {
@@ -168,33 +198,85 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
           row.reason === "shop_login"
             ? `${who} logged in with email and password.`
             : `${who} logged in with PIN.`,
-        details: [],
+        details: whereLines(after),
       };
-    case "USER_SWITCH":
+    case "LOGIN_FAILED": {
+      const method = str(after.method);
+      const email = str(after.email);
+      const summary =
+        method === "password"
+          ? `Wrong password entered for shop login${email ? ` (${email})` : ""}. Nobody was logged in.`
+          : method === "switch"
+            ? `A wrong PIN was entered to change cashier while ${who} was on the till. Nobody was switched.`
+            : "A wrong cashier PIN was entered on the login screen. Nobody was logged in.";
+      const details = whereLines(after);
+      if (reason) details.unshift(reason);
+      return {
+        ...base,
+        who: method === "switch" ? who : "Unknown person",
+        role: method === "switch" ? role : "",
+        kind: "failed",
+        title: "Wrong PIN or password",
+        summary,
+        details,
+      };
+    }
+    case "USER_SWITCH": {
+      const from = str(after.from);
       return {
         ...base,
         kind: "switch",
         title: "Took over the till",
-        summary: `${who} took over the till using PIN.`,
-        details: [],
+        summary:
+          from && from !== who
+            ? `${who} took over the till from ${from} using PIN.`
+            : `${who} took over the till using PIN.`,
+        details: whereLines(after),
       };
+    }
     case "LOGOUT":
-      return { ...base, kind: "logout", title: "Logged out", summary: `${who} logged out.`, details: [] };
-    case "ORDER_EDIT":
+      return {
+        ...base,
+        kind: "logout",
+        title: "Logged out",
+        summary: `${who} logged out.`,
+        details: whereLines(after),
+      };
+    case "ORDER_EDIT": {
+      const details: string[] = [];
+      const made = madeLine(before);
+      if (made) details.push(made);
+      details.push(...describeEditChanges(before, after));
+      const was = itemList(before.items);
+      const now = itemList(after.items);
+      if (was && now && was !== now) details.push(`Items before: ${was}`);
+      if (now) details.push(`Items now: ${now}`);
       return {
         ...base,
         kind: "edit",
         title: "Bill changed",
         summary: `${who} changed ${bill}.`,
-        details: describeEditChanges(before, after),
+        details,
         orderNumber,
       };
+    }
     case "ORDER_VOID": {
       const total = num(before.grandTotal);
       const details: string[] = [];
       if (reason) details.push(`Reason: ${reason}`);
+      const items = itemList(before.items);
+      if (items) details.push(`Items: ${items}`);
+      for (const [key, label] of [
+        ["packagingGross", "Packaging charge"],
+        ["extraChargeGross", "Extra charge"],
+      ] as const) {
+        if ((num(before[key]) ?? 0) > 0) details.push(`${label}: ${aed(before[key])}`);
+      }
       if (before.paymentMethod) details.push(`Was paid by ${payLabel(before.paymentMethod).toLowerCase()}`);
+      const made = madeLine(before);
+      if (made) details.push(made);
       if (str(before.customerName)) details.push(`Customer: ${str(before.customerName)}`);
+      if (str(before.customerPhone)) details.push(`Phone: ${str(before.customerPhone)}`);
       return {
         ...base,
         kind: "void",
@@ -209,8 +291,16 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
     }
     case "ORDER_RETURN": {
       const items = Array.isArray(after.items) ? after.items.map(obj) : [];
-      const details = items.map((i) => `${num(i.qty) ?? 1} × ${str(i.name) ?? "Item"}${withAddons(i.modifiers)}`);
+      const details = items.map(itemLine);
+      if ((num(after.chargesRefunded) ?? 0) > 0) {
+        details.push(`Packaging / extra charges refunded: ${aed(after.chargesRefunded)}`);
+      }
+      if (after.paymentMethod) details.push(`Refund paid back by ${payLabel(after.paymentMethod).toLowerCase()}`);
       if (after.fullReturn === true) details.push("The whole bill is now returned");
+      else if (after.billTotal != null) details.push(`Bill total was ${aed(after.billTotal)}; the rest stays sold`);
+      const made = madeLine(after);
+      if (made) details.push(made);
+      if (str(after.customerName)) details.push(`Customer: ${str(after.customerName)}`);
       if (reason && reason !== "No reason provided") details.push(`Reason: ${reason}`);
       else details.push("No reason given");
       return {

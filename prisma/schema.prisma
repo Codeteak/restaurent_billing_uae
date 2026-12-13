@@ -53,6 +53,7 @@ enum AuditAction {
   USER_SWITCH
   LOGIN
   LOGOUT
+  LOGIN_FAILED
 }
 
 model User {

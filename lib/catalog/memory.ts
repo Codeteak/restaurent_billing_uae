@@ -85,7 +85,13 @@ function adminSort(list: PosProduct[]): PosProduct[] {
 }
 
 function rebuildMemory(list: PosProduct[]) {
-  memoryProducts = list.filter((p) => p.isActive).sort((a, b) => a.name.localeCompare(b.name));
+  // Menu order = SKU order (CB-01, CB-02, … then add-ons CB-A1), name as tie-break
+  memoryProducts = list
+    .filter((p) => p.isActive)
+    .sort(
+      (a, b) =>
+        a.sku.localeCompare(b.sku, undefined, { numeric: true }) || a.name.localeCompare(b.name)
+    );
   byId.clear();
   for (const p of memoryProducts) byId.set(p.id, p);
   adminSnapshot = adminSort(list);

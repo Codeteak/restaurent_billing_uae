@@ -463,6 +463,25 @@ function computeKotDiffs(before: KotSide[], after: KotSide[]): KotLineDiff[] {
 
 const ORDER_FULL_INCLUDE = { items: true, createdBy: { select: { name: true } } } as const;
 
+/** Bill lines for the activity log: what was on the bill, with prices and add-ons. */
+function auditItems(
+  items: Array<{
+    name: string;
+    qty: number;
+    unitPrice: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+    modifiers: Prisma.JsonValue;
+  }>
+) {
+  return items.map((i) => ({
+    name: i.name,
+    qty: i.qty,
+    unitPrice: decimalToString(i.unitPrice),
+    lineTotal: decimalToString(i.lineTotal),
+    modifiers: parseModifierSnapshot(i.modifiers).map((m) => ({ name: m.name, qty: m.qty })),
+  }));
+}
+
 function createdResult(order: Parameters<typeof mapOrder>[0], replay = false) {
   return {
     ok: true as const,
@@ -754,6 +773,9 @@ async function editOrder(input: unknown) {
           beforeJson: {
             orderNumber: existing.orderNumber,
             tokenNumber: existing.tokenNumber,
+            billMadeBy: existing.createdBy?.name ?? null,
+            billMadeAt: existing.createdAt.toISOString(),
+            items: auditItems(existing.items),
             itemCount: existing.items.length,
             paymentMethod: existing.paymentMethod,
             customerName: existing.customerName,
@@ -768,6 +790,7 @@ async function editOrder(input: unknown) {
           afterJson: {
             orderNumber: order.orderNumber,
             tokenNumber: order.tokenNumber,
+            items: auditItems(order.items),
             itemCount: order.items.length,
             paymentMethod: order.paymentMethod,
             customerName: order.customerName,
@@ -879,6 +902,12 @@ async function voidOrder(input: unknown) {
             tokenNumber: locked.tokenNumber,
             paymentMethod: locked.paymentMethod,
             customerName: locked.customerName,
+            customerPhone: locked.customerPhone,
+            billMadeBy: updated.createdBy?.name ?? null,
+            billMadeAt: locked.createdAt.toISOString(),
+            items: auditItems(updated.items),
+            packagingGross: decimalToString(locked.packagingGross),
+            extraChargeGross: decimalToString(locked.extraChargeGross),
             grandTotal: decimalToString(locked.grandTotal),
           },
           afterJson: { status: "VOID" },
@@ -1116,9 +1145,18 @@ async function processReturn(input: unknown) {
             orderNumber: current.orderNumber,
             tokenNumber: current.tokenNumber,
             paymentMethod: current.paymentMethod,
+            customerName: current.customerName,
+            billTotal: decimalToString(current.grandTotal),
+            billMadeBy: order.createdBy?.name ?? null,
+            billMadeAt: current.createdAt.toISOString(),
+            chargesRefunded: fullReturn
+              ? -(chargeRefund.packagingGross + chargeRefund.extraChargeGross)
+              : 0,
             items: lines.map((l) => ({
               name: l.name,
               qty: l.qty,
+              // positive refund for this line (print lines are negative)
+              lineTotal: (-Number(l.lineTotal)).toFixed(2),
               modifiers: (l.modifiers ?? []).map((m) => ({ name: m.name, qty: m.qty })),
             })),
           },

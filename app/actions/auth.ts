@@ -7,6 +7,7 @@ import { createSession, destroySession, getSession, requireRole } from "@/lib/au
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { loginSchema, pinSwitchSchema } from "@/lib/validation";
 import { sanitizeText } from "@/lib/sanitize";
+import { clientInfo } from "@/lib/audit/device";
 import type { SessionUser } from "@/lib/types";
 
 type CashierRow = { id: string; name: string; email: string; role: SessionUser["role"]; pinHash: string | null };
@@ -27,6 +28,41 @@ async function cashiersMatchingPin(pin: string): Promise<CashierRow[]> {
 }
 
 const SHARED_PIN_ERROR = "This PIN is shared by more than one cashier — ask the admin to change it";
+
+/** IP + device ("Chrome on Windows") for the activity log. */
+async function requestInfo() {
+  return clientInfo(await headers());
+}
+
+/**
+ * Wrong PIN / password → one log row (never the PIN or password itself).
+ * Best effort: a logging failure must not change the login answer.
+ */
+async function logFailedLogin(data: {
+  method: "password" | "pin" | "switch";
+  actorId?: string | null;
+  email?: string;
+  note?: string;
+}) {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        actorId: data.actorId ?? null,
+        action: "LOGIN_FAILED",
+        entityType: "User",
+        entityId: data.actorId ?? null,
+        reason: data.note ?? null,
+        afterJson: {
+          method: data.method,
+          ...(data.email ? { email: sanitizeText(data.email, 120) } : {}),
+          ...(await requestInfo()),
+        },
+      },
+    });
+  } catch (e) {
+    console.error("[auth] could not log failed login", e);
+  }
+}
 
 async function clientIpKey(prefix: string): Promise<string> {
   const h = await headers();
@@ -54,10 +90,14 @@ export async function shopLoginAction(input: { email: string; password: string }
     where: { email: parsed.data.email.toLowerCase() },
   });
   if (!user || !user.isActive || user.role !== "ADMIN" || !user.passwordHash) {
+    await logFailedLogin({ method: "password", email: emailKey });
     return { ok: false as const, error: "Invalid shop email or password" };
   }
   const valid = await verifyPassword(parsed.data.password, user.passwordHash);
-  if (!valid) return { ok: false as const, error: "Invalid shop email or password" };
+  if (!valid) {
+    await logFailedLogin({ method: "password", email: emailKey, actorId: user.id });
+    return { ok: false as const, error: "Invalid shop email or password" };
+  }
 
   const sessionUser: SessionUser = {
     id: user.id,
@@ -73,6 +113,7 @@ export async function shopLoginAction(input: { email: string; password: string }
       entityType: "User",
       entityId: user.id,
       reason: "shop_login",
+      afterJson: await requestInfo(),
     },
   });
   return { ok: true as const, user: sessionUser };
@@ -92,7 +133,10 @@ export async function cashierLoginAction(input: { pin: string }) {
   if (!rl.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
   const matches = await cashiersMatchingPin(parsed.data.pin);
-  if (matches.length > 1) return { ok: false as const, error: SHARED_PIN_ERROR };
+  if (matches.length > 1) {
+    await logFailedLogin({ method: "pin", note: "PIN shared by more than one cashier" });
+    return { ok: false as const, error: SHARED_PIN_ERROR };
+  }
 
   const c = matches[0];
   if (c) {
@@ -110,10 +154,12 @@ export async function cashierLoginAction(input: { pin: string }) {
         entityType: "User",
         entityId: c.id,
         reason: "cashier_pin_login",
+        afterJson: await requestInfo(),
       },
     });
     return { ok: true as const, user: sessionUser };
   }
+  await logFailedLogin({ method: "pin" });
   return { ok: false as const, error: "Invalid cashier PIN" };
 }
 
@@ -126,6 +172,7 @@ export async function logoutAction() {
         action: "LOGOUT",
         entityType: "User",
         entityId: session.id,
+        afterJson: await requestInfo(),
       },
     });
   }
@@ -145,7 +192,10 @@ export async function switchCashierAction(input: { pin: string }) {
   if (!rlIp.ok) return { ok: false as const, error: "Too many PIN attempts" };
 
   const matches = await cashiersMatchingPin(parsed.data.pin);
-  if (matches.length > 1) return { ok: false as const, error: SHARED_PIN_ERROR };
+  if (matches.length > 1) {
+    await logFailedLogin({ method: "switch", actorId: session.id, note: "PIN shared by more than one cashier" });
+    return { ok: false as const, error: SHARED_PIN_ERROR };
+  }
 
   const c = matches[0];
   if (c) {
@@ -163,10 +213,12 @@ export async function switchCashierAction(input: { pin: string }) {
         entityType: "User",
         entityId: c.id,
         reason: "PIN switch",
+        afterJson: { ...(await requestInfo()), from: session.name },
       },
     });
     return { ok: true as const, user: sessionUser };
   }
+  await logFailedLogin({ method: "switch", actorId: session.id });
   return { ok: false as const, error: "Invalid PIN" };
 }
 

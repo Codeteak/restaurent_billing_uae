@@ -25,6 +25,7 @@ const FILTERS: Array<{ id: ActivityFilter; label: string }> = [
 
 const KIND_STYLE: Record<ActivityKind, string> = {
   login: "bg-sky-100 text-sky-900",
+  failed: "bg-orange-100 text-orange-900",
   switch: "bg-sky-100 text-sky-900",
   logout: "bg-slate-100 text-slate-700",
   edit: "bg-amber-100 text-amber-900",

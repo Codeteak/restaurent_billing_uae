@@ -3,7 +3,7 @@
  *
  *   --settings   shop name → SHOP_NAME (default "CAFE MIZA"); admin password → ADMIN_NEW_PASSWORD
  *                (skipped when unset); upsert add-ons (others are deactivated).
- *   --products   DELETE every product, then insert the Cafe Miza menu.
+ *   --products   make the catalog exactly the Cafe Miza menu: upsert by SKU, delete the rest.
  *                Old bills keep their own snapshot (sku/name/price), so history is unaffected.
  *
  * Requires CONFIRM=1. Everything for one flag runs in a single transaction.
@@ -88,10 +88,13 @@ async function loadProducts() {
   await prisma.$transaction(
     async (tx) => {
       const admin = await tx.user.findUnique({ where: { email: ADMIN_EMAIL } });
-      const removed = await tx.product.deleteMany({});
-      const created = await tx.product.createMany({
-        data: CAFE_MIZA_PRODUCTS.map((p) => ({
-          sku: p.sku,
+      const skus = CAFE_MIZA_PRODUCTS.map((p) => p.sku);
+      // Anything not on the menu is removed; menu items keep their id (upsert by SKU)
+      const removed = await tx.product.deleteMany({ where: { sku: { notIn: skus } } });
+      let created = 0;
+      let updated = 0;
+      for (const p of CAFE_MIZA_PRODUCTS) {
+        const data = {
           name: p.name,
           category: p.category,
           price: p.price,
@@ -99,18 +102,22 @@ async function loadProducts() {
           taxInclusive: true,
           isActive: true,
           description: p.description ?? null,
-        })),
-      });
+        };
+        const before = await tx.product.findUnique({ where: { sku: p.sku }, select: { id: true } });
+        await tx.product.upsert({ where: { sku: p.sku }, create: { sku: p.sku, ...data }, update: data });
+        if (before) updated += 1;
+        else created += 1;
+      }
       await tx.auditLog.create({
         data: {
           actorId: admin?.id ?? null,
           action: "PRODUCT_BULK_UPSERT",
           entityType: "Product",
-          reason: "Cafe Miza menu load: replaced all products",
-          afterJson: { deleted: removed.count, created: created.count },
+          reason: "Cafe Miza menu load",
+          afterJson: { removed: removed.count, created, updated },
         },
       });
-      console.log(`products: deleted ${removed.count}, created ${created.count}`);
+      console.log(`products: removed ${removed.count}, created ${created}, updated ${updated}`);
     },
     { timeout: 60_000 }
   );

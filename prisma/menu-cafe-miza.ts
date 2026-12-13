@@ -38,13 +38,21 @@ export const CAFE_MIZA_PRODUCTS: MenuProduct[] = [
   { sku: "CB-01", name: "Nashville Burg", category: CAT.chicken, price: 38 },
   { sku: "CB-02", name: "Miza Burg", category: CAT.chicken, price: 38 },
   { sku: "CB-03", name: "Grilled Chicken Burger", category: CAT.chicken, price: 24 },
+  // Menu header: "ADD ON PATTY 5 AED | WITH CHEESE 6 AED" (also offered as add-ons on the burger line)
+  { sku: "CB-A1", name: "Add On Chicken Patty", category: CAT.chicken, price: 5 },
+  { sku: "CB-A2", name: "Add On Chicken Patty with Cheese", category: CAT.chicken, price: 6 },
 
   { sku: "WR-01", name: "Nashville Wrap", category: CAT.wraps, price: 38 },
   { sku: "WR-02", name: "Miza Wrap", category: CAT.wraps, price: 38 },
+  // "MAKE IT MEAL — Add fries + drink 18 AED"
+  { sku: "WR-M1", name: "Make It Meal (Fries + Drink)", category: CAT.wraps, price: 18, description: "Add fries + drink" },
 
   { sku: "BB-01", name: "Classic Burg", category: CAT.beef, price: 38 },
   { sku: "BB-02", name: "California Burg", category: CAT.beef, price: 36 },
   { sku: "BB-03", name: "Grilled Beef Burger", category: CAT.beef, price: 26 },
+  // Menu header: "ADD ON PATTY 5 AED | WITH CHEESE 6 AED"
+  { sku: "BB-A1", name: "Add On Beef Patty", category: CAT.beef, price: 5 },
+  { sku: "BB-A2", name: "Add On Beef Patty with Cheese", category: CAT.beef, price: 6 },
 
   // Tenders come in 2 / 4 / 6 strips — one item per size keeps reports per size
   { sku: "TD-C2", name: "Classic Tender (2 Strips)", category: CAT.tenders, price: 24, description: "With dip and honey" },
@@ -75,14 +83,16 @@ export const CAFE_MIZA_PRODUCTS: MenuProduct[] = [
   { sku: "DR-06", name: "Water", category: CAT.drinks, price: 3 },
 ];
 
-const BURGERS = [CAT.chicken, CAT.beef];
 const MEAL_ITEMS = [CAT.chicken, CAT.beef, CAT.wraps];
 const MEAL_DRINKS = ["Coca-Cola", "Coca-Cola Zero", "Sprite", "Fanta", "Mountain Dew", "Water"];
 
 export const CAFE_MIZA_MODIFIERS: MenuModifier[] = [
-  // Burger sections: "ADD ON PATTY 5 AED | WITH CHEESE 6 AED"
-  { code: "ADD_PATTY", name: "Add-on Patty", groupName: "Add-ons", price: 5, categories: BURGERS, maxQty: 3, sortOrder: 10 },
-  { code: "ADD_PATTY_CHEESE", name: "Add-on Patty with Cheese", groupName: "Add-ons", price: 6, categories: BURGERS, maxQty: 3, sortOrder: 20 },
+  // Burger sections: "ADD ON PATTY 5 AED | WITH CHEESE 6 AED" — chicken patty on chicken
+  // burgers, beef patty on beef burgers, so the kitchen ticket says which patty
+  { code: "ADD_CHICKEN_PATTY", name: "Add On Chicken Patty", groupName: "Add-ons", price: 5, categories: [CAT.chicken], maxQty: 3, sortOrder: 10 },
+  { code: "ADD_CHICKEN_PATTY_CHEESE", name: "Add On Chicken Patty with Cheese", groupName: "Add-ons", price: 6, categories: [CAT.chicken], maxQty: 3, sortOrder: 20 },
+  { code: "ADD_BEEF_PATTY", name: "Add On Beef Patty", groupName: "Add-ons", price: 5, categories: [CAT.beef], maxQty: 3, sortOrder: 11 },
+  { code: "ADD_BEEF_PATTY_CHEESE", name: "Add On Beef Patty with Cheese", groupName: "Add-ons", price: 6, categories: [CAT.beef], maxQty: 3, sortOrder: 21 },
   // "MAKE IT MEAL — Add fries + drink 18 AED"
   { code: "MEAL", name: "Make it Meal (Fries + Drink)", groupName: "Meal", price: 18, categories: MEAL_ITEMS, maxQty: 1, sortOrder: 30 },
   // Which drink comes with the meal — tells the counter/kitchen, no extra charge
