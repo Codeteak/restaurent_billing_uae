@@ -85,7 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           {/* Desktop / large tablet top nav */}
-          <nav className="hidden lg:flex items-center gap-1 flex-1 justify-center">
+          <nav className="hidden lg:flex min-w-0 items-center gap-1 flex-1 justify-center">
             {filtered.map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href || pathname.startsWith(item.href + "/");
@@ -94,15 +94,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   key={item.href}
                   href={item.href}
                   prefetch
+                  title={item.label}
+                  aria-label={item.label}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 h-11 text-sm font-medium transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-md px-3 h-11 text-sm font-medium transition-colors shrink-0",
                     active
                       ? "bg-emerald-700 text-white"
                       : "hover:bg-muted text-foreground"
                   )}
                 >
                   <Icon className="size-4" />
-                  {item.label}
+                  {/* Labels only where they fit next to printer + user + Log out */}
+                  <span className="hidden 2xl:inline">{item.label}</span>
                 </Link>
               );
             })}

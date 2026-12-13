@@ -305,17 +305,19 @@ export function PrinterStatusChip({
 
   return (
     <div className="flex items-center gap-1 sm:gap-1.5">
-      {/* Below 1360px the inline row overflows the header — use one printer button */}
+      {/* Paper / mode / KOT gap live in this dialog at every width so the
+          header never pushes "Log out" off screen. */}
       <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
         <DialogTrigger asChild>
           <Button
             type="button"
             variant="outline"
-            size="icon"
-            className="h-10 w-10 min-[1360px]:hidden"
+            className="h-10 sm:h-11 gap-1.5 px-2.5 sm:px-3"
             aria-label="Printer settings"
+            title={modeHint}
           >
             <Printer className="size-4" />
+            <span className="hidden xl:inline text-sm">Printer</span>
           </Button>
         </DialogTrigger>
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
@@ -351,21 +353,8 @@ export function PrinterStatusChip({
         </DialogContent>
       </Dialog>
 
-      {/* Wide desktop: inline controls */}
-      <div className="hidden min-[1360px]:flex items-center gap-1.5">
-        {renderPaperSelect()}
-        {renderModeSelect()}
-        {renderGapSelect()}
-        {connectActions}
-        {effective.printMode === "SYSTEM" && (
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground px-2 h-11">
-            <Printer className="size-3.5" /> {caps.ios ? "AirPrint" : "System"}
-          </span>
-        )}
-        <span className="hidden 2xl:inline text-[10px] text-muted-foreground max-w-[160px] truncate">
-          {modeHint}
-        </span>
-      </div>
+      {/* Wide screens: keep the one-tap connect button in the header */}
+      <div className="hidden min-[1280px]:flex items-center">{connectActions}</div>
     </div>
   );
 }
