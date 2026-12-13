@@ -16,6 +16,8 @@ import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -53,6 +55,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [adminEmail, setAdminEmail] = useState("admin@yaadro.ae");
   const [adminPass, setAdminPass] = useState("");
   const [open, setOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [pending, start] = useTransition();
 
   useEffect(() => {
@@ -197,19 +200,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </DialogContent>
             </Dialog>
             <Button
-              variant="ghost"
-              size="icon"
-              className="h-10 w-10 sm:h-11 sm:w-11"
-              aria-label="Log out"
-              onClick={() =>
-                start(async () => {
-                  await logoutAction();
-                  router.replace("/login");
-                })
-              }
+              variant="outline"
+              className="h-10 sm:h-11 gap-1.5 px-2 sm:px-3 text-red-700 border-red-200 hover:bg-red-50 hover:text-red-800"
+              onClick={() => setConfirmLogout(true)}
             >
               <LogOut className="size-4" />
+              <span className="text-sm">Log out</span>
             </Button>
+            <Dialog open={confirmLogout} onOpenChange={(o) => !pending && setConfirmLogout(o)}>
+              <DialogContent className="max-w-sm">
+                <DialogHeader>
+                  <DialogTitle>Log out?</DialogTitle>
+                  <DialogDescription>
+                    {user?.name ? `${user.name} will be logged out of this device.` : "You will be logged out of this device."}{" "}
+                    You will need the password or PIN to log in again.
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogFooter className="flex-row gap-2 sm:justify-end">
+                  <Button
+                    variant="outline"
+                    className="h-11 flex-1 sm:flex-none"
+                    disabled={pending}
+                    onClick={() => setConfirmLogout(false)}
+                    autoFocus
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    className="h-11 flex-1 sm:flex-none bg-red-700 hover:bg-red-800"
+                    disabled={pending}
+                    onClick={() =>
+                      start(async () => {
+                        try {
+                          await logoutAction();
+                        } finally {
+                          setConfirmLogout(false);
+                          router.replace("/login");
+                        }
+                      })
+                    }
+                  >
+                    {pending ? "Logging out…" : "Log out"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
       </header>
