@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDevice } from "./device";
+import { clientInfo, describeDevice } from "./device";
 
 describe("describeDevice", () => {
   it("names common browsers in plain words", () => {
@@ -20,5 +20,13 @@ describe("describeDevice", () => {
     ).toBe("Chrome on Android tablet");
     expect(describeDevice(null)).toBeNull();
     expect(describeDevice("curl/8.0")).toBe("Unknown device");
+  });
+
+  it("uses the visitor IP behind Cloudflare", () => {
+    const h = new Map([
+      ["x-forwarded-for", "172.68.239.253"],
+      ["cf-connecting-ip", "94.200.1.2"],
+    ]);
+    expect(clientInfo({ get: (k) => h.get(k) ?? null }).ip).toBe("94.200.1.2");
   });
 });

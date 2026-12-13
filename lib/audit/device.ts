@@ -37,7 +37,9 @@ export function describeDevice(ua: string | null | undefined): string | null {
 
 /** Who/where details for a login row: { ip, device }. */
 export function clientInfo(h: { get(name: string): string | null }): { ip: string | null; device: string | null } {
+  // The site sits behind Cloudflare: x-forwarded-for is Cloudflare's edge, the visitor is cf-connecting-ip.
+  // Display only (rate limits key on the proxy-set address, which a client cannot choose).
   const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const ip = forwarded || h.get("x-real-ip") || null;
+  const ip = h.get("cf-connecting-ip")?.trim() || forwarded || h.get("x-real-ip") || null;
   return { ip: ip ? ip.slice(0, 64) : null, device: describeDevice(h.get("user-agent")) };
 }
