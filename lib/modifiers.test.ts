@@ -231,10 +231,12 @@ describe("receipts with add-ons", () => {
 
   it("customer copy lists each add-on with its price", () => {
     const text = renderCustomerReceipt(order, settings);
-    expect(text).toContain("+ Add-on Patty x2 (+10.00)");
-    expect(text).toContain("+ Make it Meal (+18.00)");
+    expect(text).toContain("Classic Burg 38.00"); // dish price before add-ons
+    expect(text).toContain("+ Add-on Patty x2 +10.00");
+    expect(text).toContain("+ Make it Meal +18.00");
     expect(text).toContain("+ Meal Drink: Coca-Cola");
-    expect(text).not.toContain("Coca-Cola (+");
+    expect(text).not.toContain("Coca-Cola +");
+    expect(text).toContain("1 x 66.00"); // 38 + 10 + 18
   });
 
   it("kitchen ticket lists add-ons without prices", () => {

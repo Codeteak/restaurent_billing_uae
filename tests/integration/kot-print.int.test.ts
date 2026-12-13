@@ -33,7 +33,7 @@ vi.mock("next/cache", () => ({
 vi.mock("react", async (orig) => ({ ...(await orig<typeof import("react")>()), cache: <T,>(fn: T) => fn }));
 
 const { createOrderAction, editOrderAction } = await import("@/app/actions/orders");
-const { renderKot } = await import("@/lib/print/templates");
+const { renderKot, renderCustomerReceipt, renderPrintJobHtml } = await import("@/lib/print/templates");
 
 const prisma = new PrismaClient();
 const TAG = `KOT${Date.now().toString(36).toUpperCase()}`;
@@ -174,5 +174,45 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     expect(k).toMatch(/2x Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Oman Chips \(each\)\s*\n\s+\+ With Beef \(each\)/);
     expect(k).toMatch(/1x Spicy Tender \(4 Strips\)\s*\n\s+\+ Dip: Signature/);
     expect(k).toMatch(/1x Make It Meal \(Fries \+\s+Drink\)\s*\n\s+\+ Meal Drink: Fanta/);
+  });
+
+  it("customer receipt shows every add-on with its price and adds up", async () => {
+    const created = await createOrderAction({
+      ...base,
+      items: [
+        line("BB-01", 2, [["ADD_BEEF_PATTY_CHEESE", 1], ["MEAL", 1], ["MEAL_DRINK_SPRITE", 1]]),
+        line("CB-01", 1, [["ADD_CHICKEN_PATTY", 2]]),
+        line("TR-01", 1, [["CHIPS_DORITOS", 1], ["CHIPS_TOPPING_CHICKEN", 1]]),
+        line("TD-C4", 1, [["TENDER_DIP_CHEESE", 1]]),
+        line("DR-06", 1),
+      ],
+    });
+    if (!created.ok) throw new Error(created.error);
+    orderIds.push(created.order.id);
+    const o = created.order;
+    // Smash 39 + cheese patty 6 + meal 18 = 63 each ×2 = 126; Nashville 38 + 2×5 = 48; chips 50; tender 38; water 5
+    expect(o.grandTotal).toBe("267.00");
+    const lineTotals = o.items.map((i) => Number(i.lineTotal));
+    expect(lineTotals).toEqual([126, 48, 50, 38, 5]);
+
+    for (const w of ["MM_56", "MM_80"] as const) {
+      const r = renderCustomerReceipt(o, settings(w));
+      show(`CUSTOMER RECEIPT ${w}`, r);
+      expect(r).toMatch(/Smash Burg 39\.00\s*\n\s+\+ Add On Beef Patty with\s+Cheese \+6\.00/);
+      expect(r).toMatch(/\+ Make It Meal \(Fries \+\s+Drink\) \+18\.00/);
+      expect(r).toMatch(/\+ Meal Drink: Sprite\s*\n/); // included: no price
+      expect(r).not.toContain("(each)");
+      expect(r).toMatch(/2 x 63\.00\s+126\.00/);
+      expect(r).toMatch(/Nashville Burg 38\.00\s*\n\s+\+ Add On Chicken Patty x2\s+\+10\.00/);
+      expect(r).toMatch(/1 x 48\.00\s+48\.00/);
+      // included choices: no price, dish price unchanged
+      expect(r).toMatch(/Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Doritos\s*\n\s+\+ With Chicken\s*\n\s*1 x 50\.00\s+50\.00/);
+      expect(r).toMatch(/TOTAL AED\s+267\.00/);
+    }
+    const html = renderPrintJobHtml({ kind: "CUSTOMER", order: o, settings: settings("MM_80") });
+    expect(html).toContain("+ Add On Beef Patty with Cheese +6.00</div>");
+    expect(html).toContain("+ Meal Drink: Sprite</div>");
+    expect(html).toMatch(/Smash Burg <span class="muted">39\.00<\/span>/);
+    expect(html).toContain("267.00");
   });
 });

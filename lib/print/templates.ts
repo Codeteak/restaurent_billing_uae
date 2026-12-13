@@ -87,9 +87,16 @@ type ReceiptItem = Pick<
   "name" | "qty" | "taxRate" | "lineBaseExclTax" | "lineTax" | "lineTotal"
 > & { nameAlt?: string | null; modifiers?: LineModifier[] };
 
+/** "+ Add On Chicken Patty x2 +10.00" — price per dish; included choices show no price. */
+function modifierPriceLabel(m: LineModifier): string {
+  return `+ ${formatModifier(m)}${m.price > 0 ? ` +${(m.price * m.qty).toFixed(2)}` : ""}`;
+}
+
 /**
- * Per-dish add-on lines: "  + Extra Patty x2 (each) (+10.00)" (prices omitted on KOT).
- * Wrapped text hangs under the add-on name, not under the "+".
+ * Add-on lines under a dish. Wrapped text hangs under the add-on name, not under the "+".
+ * - Receipt (withPrice): "  + Extra Patty x2 +10.00" — per dish; "2 x 63.00" below shows the
+ *   dish price incl. add-ons, so no "(each)" needed and nothing extra lands in the amount column.
+ * - KOT: no prices; "(each)" when the dish qty is 2+ so the kitchen makes every one.
  */
 function modifierLines(
   width: number,
@@ -100,11 +107,19 @@ function modifierLines(
   if (!mods?.length) return [];
   const out: string[] = [];
   for (const m of mods) {
-    const label = `+ ${formatModifier(m)}${eachLabel(dishQty)}`;
-    const extra = m.price > 0 && withPrice ? ` (+${(m.price * m.qty).toFixed(2)})` : "";
-    out.push(...hangingWrap(`${label}${extra}`, width, "  ", "    "));
+    const label = withPrice ? modifierPriceLabel(m) : `+ ${formatModifier(m)}${eachLabel(dishQty)}`;
+    out.push(...hangingWrap(label, width, "  ", "    "));
   }
   return out;
+}
+
+/** Dish price before add-ons, e.g. Smash Burg 39.00 when "2 x 63.00" includes +24 add-ons. */
+function dishBasePrice(item: ReceiptItem): string | null {
+  if (!item.modifiers?.length) return null;
+  const addOnFils = item.modifiers.reduce((sum, m) => sum + Math.round(m.price * 100) * m.qty, 0);
+  if (addOnFils <= 0) return null;
+  const unitFils = Math.round((Math.abs(Number(item.lineTotal)) / Math.max(1, item.qty)) * 100);
+  return ((unitFils - addOnFils) / 100).toFixed(2);
 }
 
 /**
@@ -123,7 +138,8 @@ function lineVatLabel(item: ReceiptItem): string {
 
 function itemBlock(width: number, item: ReceiptItem): string[] {
   const lines: string[] = [];
-  lines.push(...wrapText(item.name, width));
+  const base = dishBasePrice(item);
+  lines.push(...hangingWrap(base ? `${item.name} ${base}` : item.name, width, "", "  "));
   if (item.nameAlt) lines.push(...wrapText(item.nameAlt, width));
   lines.push(...modifierLines(width, item.modifiers, true, item.qty));
   lines.push(columns(width, `${item.qty} x ${lineUnitGross(item)}`, money(item.lineTotal)));
@@ -358,14 +374,15 @@ function itemsHtml(items: ReceiptItem[]): string {
     .map(
       (item) => `
       <div class="item">
-        <div class="item-name">${escapeHtml(item.name)}</div>
+        <div class="item-name">${escapeHtml(item.name)}${
+          dishBasePrice(item) ? ` <span class="muted">${dishBasePrice(item)}</span>` : ""
+        }</div>
         ${item.nameAlt ? `<div class="item-alt" dir="rtl">${escapeHtml(item.nameAlt)}</div>` : ""}
         ${(item.modifiers ?? [])
           .map(
             (m) =>
-              `<div class="row small"><span>&nbsp;&nbsp;+ ${escapeHtml(formatModifier(m) + eachLabel(item.qty))}</span><span class="amt">${
-                m.price > 0 ? `+${(m.price * m.qty).toFixed(2)}` : ""
-              }</span></div>`
+              // Price inline (per dish), not in the amount column that adds up to the total
+              `<div class="small">&nbsp;&nbsp;${escapeHtml(modifierPriceLabel(m))}</div>`
           )
           .join("")}
         <div class="row">
