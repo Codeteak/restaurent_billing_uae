@@ -57,3 +57,26 @@ export async function writeChunks(
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
   }
 }
+
+/**
+ * Conservative print-time estimate for a text ticket on a BLE/USB thermal printer:
+ * ~3.75 mm per text line at ~50 mm/s (slow end of cheap 58 mm printers) ≈ 75 ms/line.
+ * Printers print while data still streams in, so the real finish is
+ * max(send time, print time).
+ */
+export const PRINT_MS_PER_LINE = 75;
+
+export function estimatePrintMs(text: string, feedLines = 3): number {
+  const lines = text.split("\n").length + feedLines;
+  return lines * PRINT_MS_PER_LINE;
+}
+
+/**
+ * How long to wait after the last byte of a ticket was handed to the printer before
+ * sending the next one, so the gap is measured from when the paper is actually done
+ * (time to tear / cut), not from when the bytes were sent.
+ */
+export function waitBeforeNextTicketMs(text: string, sendElapsedMs: number, gapMs: number): number {
+  const stillPrinting = Math.max(0, estimatePrintMs(text) - Math.max(0, sendElapsedMs));
+  return stillPrinting + Math.max(0, gapMs);
+}

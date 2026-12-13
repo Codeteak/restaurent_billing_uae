@@ -17,6 +17,7 @@ import {
   isSilentPrintMode,
 } from "./capabilities";
 import { getJobGapMs } from "./localPrefs";
+import { waitBeforeNextTicketMs } from "./escpos";
 import { toast } from "sonner";
 
 function sleep(ms: number) {
@@ -64,9 +65,25 @@ async function printSilent(
  * SYSTEM/AirPrint (iPhone): one Safari sheet per ticket, sequenced with the same delay
  * (Apple does not allow silent print).
  */
-export async function printJobsSequential(
-  jobs: PrintJob[]
-): Promise<{ ok: boolean; error?: string }> {
+/**
+ * One printer, one queue: bills created back to back (or a reprint during a gap) wait
+ * for the previous batch instead of interleaving BLE writes, which garbles tickets or
+ * fails with "GATT operation already in progress".
+ */
+let printQueue: Promise<unknown> = Promise.resolve();
+/** Silent printers: earliest time the next ticket may be sent (previous paper done + gap). */
+let silentReadyAt = 0;
+
+export function printJobsSequential(jobs: PrintJob[]): Promise<{ ok: boolean; error?: string }> {
+  const run = printQueue.then(
+    () => runPrintJobs(jobs),
+    () => runPrintJobs(jobs)
+  );
+  printQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function runPrintJobs(jobs: PrintJob[]): Promise<{ ok: boolean; error?: string }> {
   const printable = jobs.filter((j) => renderPrintJob(j).trim());
   if (!printable.length) return { ok: true };
 
@@ -94,6 +111,10 @@ export async function printJobsSequential(
     for (let i = 0; i < printable.length; i += 1) {
       const job = printable[i]!;
       const text = renderPrintJob(job);
+      // Previous ticket (this bill's or the last bill's) still printing / in its tear gap
+      const wait = silentReadyAt - Date.now();
+      if (wait > 0) await sleep(wait);
+      const sendStarted = Date.now();
       const res = await printSilent(
         channel as "BLUETOOTH" | "USB" | "NETWORK",
         text,
@@ -109,10 +130,9 @@ export async function printJobsSequential(
         }
         return { ok: false, error: res.error };
       }
-      if (i < printable.length - 1) {
-        // Wait for paper cut / settle before next ticket (customer → KOT)
-        await sleep(gap);
-      }
+      // Gap counts from when the paper is done, not when the bytes were sent:
+      // the printer is usually still printing when the last BLE chunk is accepted.
+      silentReadyAt = Date.now() + waitBeforeNextTicketMs(text, Date.now() - sendStarted, gap);
     }
     return { ok: true };
   }
