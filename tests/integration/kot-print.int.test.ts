@@ -168,7 +168,7 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
     });
     if (!ok.ok) throw new Error(ok.error);
     orderIds.push(ok.order.id);
-    expect(ok.order.grandTotal).toBe("174.00"); // 2×28 + 38 + 18 + 22 + 40 (choices included in price)
+    expect(ok.order.grandTotal).toBe("218.00"); // 2×50 + 38 + 18 + 22 + 40 (choices included in price)
     const k = renderKot(ok.order, settings("MM_56"), false);
     show("NEW KOT 56mm — required choices", k);
     expect(k).toMatch(/2x Loaded Chips \(BYOC\)\s*\n\s+\+ Chips: Oman Chips \(each\)\s*\n\s+\+ With Beef \(each\)/);

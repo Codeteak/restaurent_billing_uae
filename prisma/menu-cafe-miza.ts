@@ -77,8 +77,8 @@ export const CAFE_MIZA_PRODUCTS: MenuProduct[] = [
   { sku: "FR-03", name: "Peri Peri Fries", category: CAT.fries, price: 17, description: "Ziggy fries with peri peri seasoning" },
   { sku: "FR-04", name: "Cheesy Fries", category: CAT.fries, price: 22, description: "Ziggy fries with cheese sauce" },
 
-  // TRENDING & SLIDERS — the updated menu prints no price for Loaded Chips: kept at the previous 28 AED
-  { sku: "TR-01", name: "Loaded Chips (BYOC)", category: CAT.sliders, price: 28, description: "Choice of chips (Oman Chips, Doritos, Cheetos) with chicken or beef, salads and special sauce" },
+  // TRENDING & SLIDERS — Loaded Chips 50 AED (confirmed by the shop; not printed on the menu)
+  { sku: "TR-01", name: "Loaded Chips (BYOC)", category: CAT.sliders, price: 50, description: "Choice of chips (Oman Chips, Doritos, Cheetos) with chicken or beef, salads and special sauce" },
   { sku: "TR-02", name: "Slider Duo", category: CAT.sliders, price: 40, description: "2 beef sliders" },
 
   // OUR DIPS — EACH DIP 5 AED
@@ -88,13 +88,13 @@ export const CAFE_MIZA_PRODUCTS: MenuProduct[] = [
   { sku: "DP-04", name: "Honey Dip", category: CAT.dips, price: 5 },
   { sku: "DP-05", name: "Ketchup Dip", category: CAT.dips, price: 5 },
 
-  // DRINKS — no prices on the updated menu: kept as before
-  { sku: "DR-01", name: "Coca-Cola", category: CAT.drinks, price: 4 },
-  { sku: "DR-02", name: "Coca-Cola Zero", category: CAT.drinks, price: 4 },
-  { sku: "DR-03", name: "Sprite", category: CAT.drinks, price: 4 },
-  { sku: "DR-04", name: "Fanta", category: CAT.drinks, price: 4 },
-  { sku: "DR-05", name: "Mountain Dew", category: CAT.drinks, price: 4 },
-  { sku: "DR-06", name: "Water", category: CAT.drinks, price: 3 },
+  // DRINKS — 5 AED each (confirmed by the shop; not printed on the menu)
+  { sku: "DR-01", name: "Coca-Cola", category: CAT.drinks, price: 5 },
+  { sku: "DR-02", name: "Coca-Cola Zero", category: CAT.drinks, price: 5 },
+  { sku: "DR-03", name: "Sprite", category: CAT.drinks, price: 5 },
+  { sku: "DR-04", name: "Fanta", category: CAT.drinks, price: 5 },
+  { sku: "DR-05", name: "Mountain Dew", category: CAT.drinks, price: 5 },
+  { sku: "DR-06", name: "Water", category: CAT.drinks, price: 5 },
 ];
 
 // Exact dishes — so a patty add-on is never offered on the patty item itself
