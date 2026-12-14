@@ -323,4 +323,40 @@ describe("admin bill discount", () => {
     as(admin);
     if (open) expect((await GET(new NextRequest(`http://local/api/reports/pdf?session=${open.id}`))).status).toBe(200);
   }, 60_000);
+
+  it("Overview PDF for a range (last 7 days): same totals as Reports, day rows add up, limits enforced", async () => {
+    const { loadFullReport } = await import("@/lib/reports/full-report");
+    const { GET } = await import("@/app/api/reports/pdf/route");
+    const { NextRequest } = await import("next/server");
+    const { dubaiDateKey, dubaiYmd, addDubaiDays } = await import("@/lib/timezone");
+    as(admin);
+    const from = dubaiYmd(addDubaiDays(new Date(), -6));
+    const to = dubaiYmd();
+    const k = (await getSalesSummaryAction({ preset: "last7" })).kpis;
+    const r = (await loadFullReport(
+      prisma,
+      { kind: "RANGE", from: from.replace(/-/g, ""), to: dubaiDateKey(new Date()) },
+      { generatedBy: admin.name, sessions: [] }
+    ))!;
+    expect(r.kind).toBe("RANGE");
+    expect(f(r.sales.gross)).toBe(f(k.grossSales));
+    expect(f(r.sales.discounts)).toBe(f(k.discountTotal));
+    expect(f(r.sales.returns)).toBe(f(k.returnsTotal));
+    expect(f(r.sales.net)).toBe(f(k.netSales));
+    expect(r.sales.bills).toBe(k.orderCount);
+    // day rows add up to the totals
+    expect(r.days.reduce((t, d) => t + f(d.net), 0)).toBe(f(r.sales.net));
+    expect(r.days.reduce((t, d) => t + d.bills, 0)).toBe(r.sales.bills);
+    expect(r.days.reduce((t, d) => t + f(d.cash) + f(d.card), 0)).toBe(f(r.payments.cash.net) + f(r.payments.card.net));
+
+    const res = await GET(new NextRequest(`http://local/api/reports/pdf?from=${from}&to=${to}`));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toMatch(/filename=".*-sales-\d{8}-to-\d{8}\.pdf"/);
+    const long = dubaiYmd(addDubaiDays(new Date(), -40));
+    expect((await GET(new NextRequest(`http://local/api/reports/pdf?from=${long}&to=${to}`))).status).toBe(400);
+    expect((await GET(new NextRequest(`http://local/api/reports/pdf?from=${to}&to=${from}`))).status).toBe(400);
+    as(cashier);
+    expect((await GET(new NextRequest(`http://local/api/reports/pdf?from=${from}&to=${to}`))).status).toBe(403);
+    as(admin);
+  }, 60_000);
 });

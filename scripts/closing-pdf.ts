@@ -1,5 +1,5 @@
 // Read-only: makes closing PDFs from the database in DATABASE_URL (writes only local files).
-// Usage: npx tsx scripts/closing-pdf.ts <outDir> <YYYYMMDD | s:sessionId>...
+// Usage: npx tsx scripts/closing-pdf.ts <outDir> <YYYYMMDD | s:sessionId | r:YYYYMMDD:YYYYMMDD>...
 import { writeFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { buildShiftReport, type ShiftReportData } from "@/lib/shift/ledger";
@@ -22,7 +22,11 @@ async function rep(id: string): Promise<ShiftReportData> {
   const out = process.argv[2];
   for (const arg of process.argv.slice(3)) {
     let r;
-    if (arg.startsWith("s:")) {
+    if (arg.startsWith("r:")) {
+      const [, from, to] = arg.split(":");
+      const shifts = await db.shift.findMany({ where: { businessDate: { gte: from, lte: to } }, orderBy: { openedAt: "asc" } });
+      r = await loadFullReport(db, { kind: "RANGE", from, to }, { generatedBy: "Check", sessions: await Promise.all(shifts.map((s) => rep(s.id))) });
+    } else if (arg.startsWith("s:")) {
       const id = arg.slice(2);
       r = await loadFullReport(db, { kind: "SESSION", shiftId: id }, { generatedBy: "Check", sessions: [await rep(id)] });
     } else {

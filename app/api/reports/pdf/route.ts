@@ -3,7 +3,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { getDailyClosingAction, getShiftReportAction } from "@/app/actions/shifts";
-import { loadFullReport } from "@/lib/reports/full-report";
+import { loadFullReport, MAX_PDF_DAYS } from "@/lib/reports/full-report";
+import type { ShiftReportData } from "@/lib/shift/ledger";
 import { closingReportFileName, renderClosingReportPdf } from "@/lib/reports/pdf";
 import { dubaiDateKey, parseDubaiDateInput } from "@/lib/timezone";
 
@@ -17,6 +18,7 @@ function fail(status: number, error: string) {
 
 /**
  * GET /api/reports/pdf?date=YYYY-MM-DD → daily closing PDF (admin)
+ * GET /api/reports/pdf?from=YYYY-MM-DD&to=YYYY-MM-DD → sales report for several days (admin, ≤ 31 days)
  * GET /api/reports/pdf?session=<id>    → one session's closing PDF
  *   (admin: any session; cashier: a closed session they opened or closed)
  * Read-only: builds the report from the database, writes nothing.
@@ -31,6 +33,9 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const date = sp.get("date");
   const sessionId = sp.get("session");
+  const from = sp.get("from");
+  const to = sp.get("to");
+  const ymd = /^\d{4}-\d{2}-\d{2}$/;
 
   try {
     let report;
@@ -45,6 +50,24 @@ export async function GET(req: NextRequest) {
       const closing = await getDailyClosingAction({ date });
       const key = dubaiDateKey(parseDubaiDateInput(date));
       report = await loadFullReport(prisma, { kind: "DAY", businessDate: key }, { generatedBy: user.name, sessions: closing.sessions });
+    } else if (from && to && ymd.test(from) && ymd.test(to)) {
+      if (user.role !== "ADMIN") return fail(403, "Only the admin can download sales reports");
+      const fromKey = dubaiDateKey(parseDubaiDateInput(from));
+      const toKey = dubaiDateKey(parseDubaiDateInput(to));
+      if (fromKey > toKey) return fail(400, "The start date is after the end date");
+      const days = Math.round((parseDubaiDateInput(to).getTime() - parseDubaiDateInput(from).getTime()) / 86_400_000) + 1;
+      if (days > MAX_PDF_DAYS) return fail(400, `The PDF can cover up to ${MAX_PDF_DAYS} days - choose a shorter range`);
+      const shifts = await prisma.shift.findMany({
+        where: { businessDate: { gte: fromKey, lte: toKey } },
+        orderBy: { openedAt: "asc" },
+        select: { id: true },
+      });
+      const sessions: ShiftReportData[] = [];
+      for (const s of shifts) {
+        const res = await getShiftReportAction(s.id);
+        if (res.ok && res.report) sessions.push(res.report);
+      }
+      report = await loadFullReport(prisma, { kind: "RANGE", from: fromKey, to: toKey }, { generatedBy: user.name, sessions });
     } else {
       return fail(400, "Choose a business day or a session");
     }

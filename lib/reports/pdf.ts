@@ -232,7 +232,7 @@ function draw(doc: Doc, r: FullReport) {
   }
   w.write(r.title, M, w.y, W, { bold: true, size: 13 });
   w.y += 17;
-  w.write(`Business day: ${r.businessDateLabel}`, M, w.y, W, { bold: true });
+  w.write(`${r.kind === "RANGE" ? "Business days" : "Business day"}: ${r.businessDateLabel}`, M, w.y, W, { bold: true });
   w.y += 12;
   w.write(`Covers: ${r.periodLabel}`, M, w.y, W, { size: SMALL, color: C.mute });
   w.y += 10;
@@ -303,8 +303,56 @@ function draw(doc: Doc, r: FullReport) {
     ""
   );
 
+  // Ranges: one row per business day
+  if (r.kind === "RANGE") {
+    w.gap(8);
+    w.ensure(40);
+    w.write(`Day by day (${plural(r.days.length, "day")} with sales)`, M, w.y, W, { bold: true });
+    w.y += 13;
+    w.explain("Net = gross - discounts - returns. Cash and card are after refunds.");
+    w.table(
+      [
+        { title: "Business day", width: 17 },
+        { title: "Bills", width: 8, right: true },
+        { title: "Gross", width: 13, right: true },
+        { title: "Discounts", width: 12, right: true },
+        { title: "Returns", width: 12, right: true },
+        { title: "Net", width: 14, right: true },
+        { title: "Cash", width: 12, right: true },
+        { title: "Card", width: 12, right: true },
+      ],
+      [
+        ...r.days.map((d) => [
+          d.label,
+          String(d.bills),
+          money(d.gross),
+          d.discounts ? `-${money(d.discounts)}` : "0.00",
+          d.returns ? `-${money(d.returns)}` : "0.00",
+          [{ text: money(d.net), bold: true }],
+          money(d.cash),
+          money(d.card),
+        ]),
+        ...(r.days.length > 1
+          ? [
+              [
+                [{ text: "Total", bold: true }],
+                [{ text: String(sl.bills), bold: true }],
+                [{ text: money(sl.gross), bold: true }],
+                [{ text: sl.discounts ? `-${money(sl.discounts)}` : "0.00", bold: true }],
+                [{ text: sl.returns ? `-${money(sl.returns)}` : "0.00", bold: true }],
+                [{ text: money(sl.net), bold: true }],
+                [{ text: money(r.payments.cash.net), bold: true }],
+                [{ text: money(r.payments.card.net), bold: true }],
+              ] as Cell[],
+            ]
+          : []),
+      ],
+      "No sales in this period."
+    );
+  }
+
   // 3. Cash drawer
-  w.heading(`3. Cash drawer${r.kind === "DAY" ? ` (${plural(r.sessions.length, "session")})` : ""}`);
+  w.heading(`3. Cash drawer${r.kind !== "SESSION" ? ` (${plural(r.sessions.length, "session")})` : ""}`);
   w.explain(
     "The drawer counts money when it actually moved, so a bill changed or returned later is counted in the session where the money was paid in or out."
   );
@@ -313,7 +361,7 @@ function draw(doc: Doc, r: FullReport) {
     w.y += 14;
   }
   r.sessions.forEach((x, i) => sessionBlock(w, x, i));
-  if (r.kind === "DAY" && r.sessions.length > 1) {
+  if (r.kind !== "SESSION" && r.sessions.length > 1) {
     const dv = differenceText(r.drawer.variance);
     w.kv("All sessions: cash that should be in the drawer", aed(r.drawer.expected), { strong: true });
     w.kv("All sessions: cash counted", r.drawer.counted == null ? "Not counted yet" : aed(r.drawer.counted));
@@ -519,6 +567,7 @@ export async function renderClosingReportPdf(r: FullReport): Promise<Buffer> {
 export function closingReportFileName(r: FullReport): string {
   const shop = pdfText(r.shop.name).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "shop";
   if (r.kind === "DAY") return `${shop}-daily-closing-${r.businessDate}.pdf`;
+  if (r.kind === "RANGE") return `${shop}-sales-${r.businessDate}-to-${r.businessDateTo}.pdf`;
   const at = r.sessions[0]?.openedAt ? formatDubai(new Date(r.sessions[0].openedAt), "HHmm") : "";
   return `${shop}-session-${r.businessDate}-${at}.pdf`;
 }

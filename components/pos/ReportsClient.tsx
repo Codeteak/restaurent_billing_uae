@@ -19,6 +19,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ListSkeleton } from "@/components/pos/PageSkeleton";
 import { DailyClosing } from "@/components/pos/DailyClosing";
 import { toast } from "sonner";
+import { downloadClosingPdf } from "@/lib/reports/download";
+
+/** Longest range the PDF covers (same limit as the server). */
+const PDF_MAX_DAYS = 31;
 
 type Summary = Awaited<ReturnType<typeof getSalesSummaryAction>>;
 type Analytics = Awaited<ReturnType<typeof getProductAnalyticsAction>>;
@@ -72,6 +76,7 @@ export function ReportsClient() {
   const [analyticsByRange, setAnalyticsByRange] = useState<Record<string, Analytics>>({});
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [recalculating, startRecalc] = useTransition();
+  const [pdfBusy, setPdfBusy] = useState(false);
   const summarySeq = useRef(0);
   const analyticsSeq = useRef(0);
   const activeKey = useMemo(() => rangeKey(preset, from, to), [preset, from, to]);
@@ -242,6 +247,20 @@ export function ReportsClient() {
         zReportText: lines.join("\n"),
       },
     ]);
+  };
+
+  // PDF covers exactly the business days the summary on screen is for
+  const pdfRange = summary
+    ? { from: dubaiYmd(new Date(summary.range.start)), to: dubaiYmd(new Date(summary.range.end)) }
+    : null;
+  const pdfDays = pdfRange
+    ? Math.round((Date.parse(`${pdfRange.to}T00:00:00Z`) - Date.parse(`${pdfRange.from}T00:00:00Z`)) / 86_400_000) + 1
+    : 0;
+  const downloadPdf = async () => {
+    if (!pdfRange) return;
+    setPdfBusy(true);
+    await downloadClosingPdf(pdfRange.from === pdfRange.to ? { date: pdfRange.from } : pdfRange);
+    setPdfBusy(false);
   };
 
   const productRows = mode === "top" ? analytics?.products || [] : analytics?.slowMovers || [];
@@ -465,6 +484,15 @@ export function ReportsClient() {
             <Button variant="secondary" className="h-11" onClick={exportCsv}>
               Export CSV
             </Button>
+            <Button
+              variant="secondary"
+              className="h-11"
+              disabled={pdfBusy || summaryIsStale || pdfDays > PDF_MAX_DAYS}
+              title={pdfDays > PDF_MAX_DAYS ? `The PDF can cover up to ${PDF_MAX_DAYS} days - choose a shorter range` : undefined}
+              onClick={() => void downloadPdf()}
+            >
+              {pdfBusy ? "Making PDF…" : pdfDays > 1 ? `Download PDF (${pdfDays} days)` : "Download PDF"}
+            </Button>
             <Button variant="outline" className="h-11" onClick={printZ} disabled={!settings}>
               Print 80mm Z-Report
             </Button>
@@ -495,6 +523,11 @@ export function ReportsClient() {
               Recalculate / Verify Totals
             </Button>
           </div>
+          {pdfDays > PDF_MAX_DAYS && (
+            <p className="text-xs text-muted-foreground">
+              The PDF can cover up to {PDF_MAX_DAYS} days. Choose a shorter custom range to download it.
+            </p>
+          )}
         </>
       )}
 

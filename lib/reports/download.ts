@@ -6,9 +6,16 @@ import { toast } from "sonner";
  * Download a closing report PDF from /api/reports/pdf (date=YYYY-MM-DD or session=id).
  * Fetch first so a refusal shows as a message instead of a broken file.
  */
-export async function downloadClosingPdf(params: { date?: string; session?: string }): Promise<boolean> {
+export async function downloadClosingPdf(params: {
+  date?: string;
+  session?: string;
+  from?: string;
+  to?: string;
+}): Promise<boolean> {
   const qs = new URLSearchParams();
   if (params.date) qs.set("date", params.date);
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
   if (params.session) qs.set("session", params.session);
   try {
     const res = await fetch(`/api/reports/pdf?${qs}`, { cache: "no-store" });
@@ -20,7 +27,7 @@ export async function downloadClosingPdf(params: { date?: string; session?: stri
     const blob = await res.blob();
     const name =
       /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ??
-      `closing-report-${params.date ?? params.session}.pdf`;
+      `report-${params.date ?? params.session ?? `${params.from}-${params.to}`}.pdf`;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

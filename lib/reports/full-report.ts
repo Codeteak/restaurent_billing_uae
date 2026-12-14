@@ -19,7 +19,14 @@ type Dec = Prisma.Decimal | number | string;
 const F = (v: Dec | null | undefined) => toFils(Number(v ?? 0));
 const A = (fils: number) => Math.round(fils) / 100;
 
-export type ReportScope = { kind: "DAY"; businessDate: string } | { kind: "SESSION"; shiftId: string };
+export type ReportScope =
+  | { kind: "DAY"; businessDate: string }
+  | { kind: "SESSION"; shiftId: string }
+  /** Several business days (keys YYYYMMDD, inclusive) — Reports > Overview. */
+  | { kind: "RANGE"; from: string; to: string };
+
+/** Longest range the PDF covers (a month); longer ranges are refused. */
+export const MAX_PDF_DAYS = 31;
 
 export type FullReportBill = {
   number: string;
@@ -43,10 +50,12 @@ export type FullReportBill = {
 };
 
 export type FullReport = {
-  kind: "DAY" | "SESSION";
+  kind: "DAY" | "SESSION" | "RANGE";
   title: string;
   shop: { name: string; address: string; phone: string; trn: string };
   businessDate: string;
+  /** Last business day covered (same as businessDate except for a range). */
+  businessDateTo: string;
   businessDateLabel: string;
   periodLabel: string;
   generatedAt: string;
@@ -88,6 +97,8 @@ export type FullReport = {
   cashMoves: Array<{ at: string; type: "IN" | "OUT"; amount: number; reason: string; by: string }>;
   products: Array<{ name: string; category: string; qty: number; amount: number }>;
   addons: Array<{ name: string; qty: number; amount: number }>;
+  /** RANGE only: one row per business day that had sales or returns. */
+  days: Array<{ label: string; bills: number; gross: number; discounts: number; returns: number; net: number; cash: number; card: number }>;
 };
 
 type Mod = { code?: string; name?: string; price?: number | string; qty?: number | string };
@@ -128,6 +139,15 @@ export async function loadFullReport(
     orderWhere = { createdAt: { gte: start, lte: end } };
     returnWhere = { createdAt: { gte: start, lte: end } };
     moveWhere = { businessDate, kind: { in: ["CASH_IN", "CASH_OUT"] } };
+    win = { start, end };
+  } else if (scope.kind === "RANGE") {
+    businessDate = scope.from;
+    const start = dayWindow(scope.from).start;
+    const end = dayWindow(scope.to).end;
+    periodLabel = `${formatDubai(start, "EEE dd MMM yyyy, h:mm a")} to ${formatDubai(new Date(end.getTime() + 1), "EEE dd MMM yyyy, h:mm a")}`;
+    orderWhere = { createdAt: { gte: start, lte: end } };
+    returnWhere = { createdAt: { gte: start, lte: end } };
+    moveWhere = { businessDate: { gte: scope.from, lte: scope.to }, kind: { in: ["CASH_IN", "CASH_OUT"] } };
     win = { start, end };
   } else {
     const s = ctx.sessions[0];
@@ -395,19 +415,61 @@ export async function loadFullReport(
     notes.push(
       scope.kind === "SESSION"
         ? "This session is still open, so these figures are not final."
-        : `${drawer.openSessions} session(s) still open, so this day is not finished yet.`
+        : scope.kind === "RANGE"
+          ? `${drawer.openSessions} session(s) still open, so the last day is not finished yet.`
+          : `${drawer.openSessions} session(s) still open, so this day is not finished yet.`
     );
   }
+
+  // ─── Day by day (ranges) ─────────────────────────────────────────────────────
+  const dayMap = new Map<string, { bills: number; gross: number; discounts: number; returns: number; cash: number; card: number }>();
+  if (scope.kind === "RANGE") {
+    const day = (k: string) => {
+      const d = dayMap.get(k) ?? { bills: 0, gross: 0, discounts: 0, returns: 0, cash: 0, card: 0 };
+      dayMap.set(k, d);
+      return d;
+    };
+    for (const o of live) {
+      const d = day(dubaiDateKey(o.createdAt));
+      const total = F(o.grandTotal);
+      d.bills++;
+      d.discounts += F(o.discountGross);
+      d.gross += total + F(o.discountGross);
+      if (o.paymentMethod === "CASH") d.cash += total;
+      else d.card += total;
+    }
+    for (const r of liveReturns) {
+      const d = day(dubaiDateKey(r.createdAt));
+      const amt = Math.abs(F(r.grandTotal));
+      d.returns += amt;
+      if ((refundMethod.get(r.id) ?? r.order.paymentMethod) === "CASH") d.cash -= amt;
+      else d.card -= amt;
+    }
+  }
+  const days = [...dayMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, d]) => ({
+      label: formatDubai(dayWindow(k).start, "EEE dd MMM"),
+      bills: d.bills,
+      gross: A(d.gross),
+      discounts: A(d.discounts),
+      returns: A(d.returns),
+      net: A(d.gross - d.discounts - d.returns),
+      cash: A(d.cash),
+      card: A(d.card),
+    }));
   if (scope.kind === "DAY" && sessions.length === 0 && orders.length > 0) {
     notes.push("No cash session was opened on this day, so there is no drawer count.");
   }
 
   return {
     kind: scope.kind,
-    title: scope.kind === "DAY" ? "Daily Closing Report" : "Session Closing Report",
+    title: scope.kind === "DAY" ? "Daily Closing Report" : scope.kind === "RANGE" ? "Sales Report" : "Session Closing Report",
     shop,
     businessDate,
-    businessDateLabel: formatBusinessDate(businessDate),
+    businessDateTo: scope.kind === "RANGE" ? scope.to : businessDate,
+    businessDateLabel:
+      scope.kind === "RANGE" ? `${formatBusinessDate(scope.from)} to ${formatBusinessDate(scope.to)}` : formatBusinessDate(businessDate),
     periodLabel,
     generatedAt: new Date().toISOString(),
     generatedBy: ctx.generatedBy,
@@ -446,5 +508,6 @@ export async function loadFullReport(
     })),
     products,
     addons,
+    days,
   };
 }
