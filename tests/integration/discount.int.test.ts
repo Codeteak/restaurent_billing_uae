@@ -227,7 +227,9 @@ describe("admin bill discount", () => {
   it("reports: day totals, discounts, products and the rollup all agree", async () => {
     const k1 = await kpis();
     // Sold today by this test: 107.00 (AED 5 off) + 2.00 (100% off) = 109.00; the void is gone
-    expect(f(k1.grossSales) - f(k0.grossSales)).toBe(10900);
+    // Gross = menu price (109.00 charged + 44.00 discounts); billed = what was charged
+    expect(f(k1.grossSales) - f(k0.grossSales)).toBe(10900 + 4400);
+    expect(f(k1.billedTotal) - f(k0.billedTotal)).toBe(10900);
     expect(f(k1.discountTotal) - f(k0.discountTotal)).toBe(500 + 3900);
     expect(k1.discountCount - k0.discountCount).toBe(2);
     expect(f(k1.salesBeforeDiscount) - f(k0.salesBeforeDiscount)).toBe(10900 + 4400);
@@ -275,4 +277,50 @@ describe("admin bill discount", () => {
     const returns = await listActivityAction({ type: "returns", userId: admin.id });
     expect(returns.entries.some((e) => e.details.some((d) => /AED 1\.77 of it was on these items/.test(d)))).toBe(true);
   });
+
+  it("closing PDF: same totals as Reports, every bill / void / return listed, admin-only day report", async () => {
+    const { loadFullReport } = await import("@/lib/reports/full-report");
+    const { renderClosingReportPdf } = await import("@/lib/reports/pdf");
+    const { getDailyClosingAction } = await import("@/app/actions/shifts");
+    const { GET } = await import("@/app/api/reports/pdf/route");
+    const { NextRequest } = await import("next/server");
+    const { dubaiDateKey, dubaiYmd } = await import("@/lib/timezone");
+    as(admin);
+    const k = await kpis();
+    const closing = await getDailyClosingAction({ date: dubaiYmd() });
+    const r = (await loadFullReport(prisma, { kind: "DAY", businessDate: dubaiDateKey(new Date()) }, { generatedBy: admin.name, sessions: closing.sessions }))!;
+    // Same numbers as the Reports screen (whole local day)
+    expect(f(r.sales.gross)).toBe(f(k.grossSales));
+    expect(f(r.sales.discounts)).toBe(f(k.discountTotal));
+    expect(r.sales.discountBills).toBe(k.discountCount);
+    expect(f(r.sales.billed)).toBe(f(k.billedTotal));
+    expect(f(r.sales.returns)).toBe(f(k.returnsTotal));
+    expect(f(r.sales.net)).toBe(f(k.netSales));
+    expect(f(r.sales.vat)).toBe(f(k.totalVat));
+    expect(r.sales.bills).toBe(k.orderCount);
+    expect(f(r.sales.gross) - f(r.sales.discounts) - f(r.sales.returns)).toBe(f(r.sales.net));
+    // Lists: this test's discounted bill, the void and the returns are all in it
+    const mine = r.bills.find((b) => b.number === order.orderNumber)!;
+    expect(mine).toMatchObject({ discount: 5, total: 107, discountLabel: "AED 5.00 off" });
+    expect(f(mine.itemsTotal) - f(mine.discount) + f(mine.packaging) + f(mine.extra)).toBe(f(mine.total));
+    expect(r.bills.reduce((s, b) => s + f(b.total), 0)).toBe(f(r.sales.billed));
+    expect(r.voids.length).toBe(r.sales.voidCount);
+    expect(r.returns.reduce((s, x) => s + f(x.amount), 0)).toBe(f(r.sales.returns));
+    expect(r.edits.some((e) => e.number === order.orderNumber)).toBe(true);
+    // PDF renders
+    const pdf = await renderClosingReportPdf(r);
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    // HTTP: admin gets the file, cashier is refused the day report
+    const res = await GET(new NextRequest(`http://local/api/reports/pdf?date=${dubaiYmd()}`));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+    expect(res.headers.get("Content-Disposition")).toMatch(/attachment; filename=".*daily-closing-\d{8}\.pdf"/);
+    as(cashier);
+    expect((await GET(new NextRequest(`http://local/api/reports/pdf?date=${dubaiYmd()}`))).status).toBe(403);
+    // cashier may not download the open session (blind count)
+    const open = await prisma.shift.findFirst({ where: { status: "OPEN" } });
+    if (open) expect((await GET(new NextRequest(`http://local/api/reports/pdf?session=${open.id}`))).status).toBe(403);
+    as(admin);
+    if (open) expect((await GET(new NextRequest(`http://local/api/reports/pdf?session=${open.id}`))).status).toBe(200);
+  }, 60_000);
 });

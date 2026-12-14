@@ -9,6 +9,7 @@ import { formatBusinessDate, formatDubai } from "@/lib/timezone";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { downloadClosingPdf } from "@/lib/reports/download";
 import {
   CashMoveDialog,
   CloseSessionDialog,
@@ -32,6 +33,12 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
   const [history, setHistory] = useState<ShiftRow[]>([]);
   const [viewing, setViewing] = useState<ShiftReportData | null>(null);
   const print = usePrintShiftSlip();
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const pdf = async (id: string) => {
+    setPdfBusy(true);
+    await downloadClosingPdf({ session: id });
+    setPdfBusy(false);
+  };
 
   const load = useCallback(async () => {
     const res = await getShiftReportAction();
@@ -73,6 +80,9 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
             <div className="flex gap-2">
               <Button variant="outline" className="h-10" onClick={() => print(justClosed)}>
                 Print closing report
+              </Button>
+              <Button variant="outline" className="h-10" disabled={pdfBusy} onClick={() => void pdf(justClosed.id)}>
+                {pdfBusy ? "Making PDF…" : "Download PDF"}
               </Button>
               <Button variant="ghost" className="h-10" onClick={() => setJustClosed(null)}>
                 Hide
@@ -195,9 +205,14 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
           {viewing && (
             <>
               <ShiftReportView r={viewing} />
-              <Button variant="outline" className="h-10" onClick={() => print(viewing)}>
-                Print
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" className="h-10" onClick={() => print(viewing)}>
+                  Print
+                </Button>
+                <Button variant="outline" className="h-10" disabled={pdfBusy} onClick={() => void pdf(viewing.id)}>
+                  {pdfBusy ? "Making PDF…" : "Download PDF (full report)"}
+                </Button>
+              </div>
             </>
           )}
         </DialogContent>

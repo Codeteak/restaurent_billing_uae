@@ -167,7 +167,8 @@ export async function getSalesSummaryAction(input: {
   const r = rows[0];
   const cardVat = num(modeVat[0]?.card_vat_fils);
   const cashVat = num(modeVat[0]?.cash_vat_fils);
-  const grossSales = num(r?.gross_fils);
+  // Rollup "grossSalesFils" = bill totals AFTER discount (what was charged).
+  const billedTotal = num(r?.gross_fils);
   const netSales = num(r?.net_fils);
   const totalVat = num(r?.vat_fils);
   const returnsTotal = num(r?.returns_fils);
@@ -185,14 +186,23 @@ export async function getSalesSummaryAction(input: {
   const discountTotal = num(r?.discount_fils);
   const discountCount = num(r?.discount_orders);
   const aov = orderCount ? netSales / orderCount / 100 : 0;
+  // Gross sales = menu price of everything sold (before discounts and returns);
+  // Net sales = Gross − Discounts − Returns = money actually kept.
+  const grossSales = billedTotal + discountTotal;
 
   return {
     range: { start: start.toISOString(), end: end.toISOString() },
     returnsPolicy: "return.createdAt" as const,
     source: "DailySalesSummary" as const,
     kpis: {
+      /** Menu price of everything sold — before discounts and returns. */
       grossSales: filsToAedString(grossSales),
+      /** Bill totals as charged (after discounts, before returns) = Card + Cash bills. */
+      billedTotal: filsToAedString(billedTotal),
+      /** Gross − Discounts − Returns (incl. VAT). */
       netSales: filsToAedString(netSales),
+      /** Net sales without VAT. */
+      netSalesExclVat: filsToAedString(netSales - totalVat),
       totalVat: filsToAedString(totalVat),
       orderCount,
       aov: aov.toFixed(2),
@@ -202,11 +212,11 @@ export async function getSalesSummaryAction(input: {
       packagingVat: filsToAedString(packagingVat),
       extraChargeGross: filsToAedString(extraGross),
       extraChargeVat: filsToAedString(extraVat),
-      /** Discounts given on bills sold in the range (already taken off Gross Sales). */
+      /** Discounts given on bills sold in the range. */
       discountTotal: filsToAedString(discountTotal),
       discountCount,
-      /** Gross Sales + discounts = what the bills were worth at menu price. */
-      salesBeforeDiscount: filsToAedString(grossSales + discountTotal),
+      /** Same as grossSales (kept for older clients). */
+      salesBeforeDiscount: filsToAedString(grossSales),
     },
     payments: {
       card: {
@@ -237,7 +247,7 @@ export async function getSalesSummaryAction(input: {
     },
     reconcile: {
       cardPlusCashGross: filsToAedString(cardGross + cashGross),
-      equalsGross: Math.abs(cardGross + cashGross - grossSales) < 1,
+      equalsGross: Math.abs(cardGross + cashGross - billedTotal) < 1,
       cardNetPlusCashNet: filsToAedString(cardGross + cashGross - returnsTotal),
       equalsNetSales: Math.abs(cardGross + cashGross - returnsTotal - netSales) < 1,
       equalsVat: Math.abs(cardVat + cashVat - returnsVat - totalVat) < 1,

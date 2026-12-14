@@ -14,6 +14,7 @@ import { addDubaiDays, dubaiYmd, formatBusinessDate, formatDubai } from "@/lib/t
 import { cn, formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { downloadClosingPdf } from "@/lib/reports/download";
 
 type Closing = Awaited<ReturnType<typeof getDailyClosingAction>>;
 type Summary = Awaited<ReturnType<typeof getSalesSummaryAction>>;
@@ -35,6 +36,7 @@ export function DailyClosing() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const load = useCallback(async (d: string) => {
     setLoading(true);
@@ -108,6 +110,18 @@ export function DailyClosing() {
         <Button className="h-11" disabled={!data || !summary || loading} onClick={printIt}>
           Print daily closing
         </Button>
+        <Button
+          variant="outline"
+          className="h-11"
+          disabled={pdfBusy}
+          onClick={async () => {
+            setPdfBusy(true);
+            await downloadClosingPdf({ date });
+            setPdfBusy(false);
+          }}
+        >
+          {pdfBusy ? "Making PDF…" : "Download PDF (full report)"}
+        </Button>
         {loading && <span className="text-sm text-muted-foreground">Loading…</span>}
       </div>
 
@@ -119,13 +133,13 @@ export function DailyClosing() {
           <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
             {[
               ["Bills", String(k.orderCount)],
-              ["Gross sales (bills)", fc(k.grossSales)],
+              ["Gross sales (menu price)", fc(k.grossSales)],
+              [`Discounts given (${k.discountCount})`, `− ${fc(k.discountTotal)}`],
+              [`Returns (${k.returnsCount})`, `− ${fc(k.returnsTotal)}`],
+              ["Net sales", fc(k.netSales)],
+              ["VAT (in net sales)", fc(k.totalVat)],
               ["Cash bills", fc(summary.payments.cash.total)],
               ["Card bills", fc(summary.payments.card.total)],
-              ["Returns", `${fc(k.returnsTotal)} (${k.returnsCount})`],
-              ["Net sales (after returns)", fc(k.netSales)],
-              ["VAT (after returns)", fc(k.totalVat)],
-              ["Discounts given", `${fc(k.discountTotal)} (${k.discountCount})`],
               ["Cash difference", data.totals.variance == null ? "Not counted yet" : varianceLabel(data.totals.variance)],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border p-2">

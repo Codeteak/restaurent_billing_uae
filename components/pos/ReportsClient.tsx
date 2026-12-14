@@ -148,16 +148,18 @@ export function ReportsClient() {
     if (!summary) return;
     const rows: (string | number)[][] = [
       ["Metric", "Value"],
-      ["Gross Sales", summary.kpis.grossSales],
-      ["Net Sales", summary.kpis.netSales],
-      ["VAT", summary.kpis.totalVat],
+      ["Gross Sales (menu price, before discounts and returns)", summary.kpis.grossSales],
+      ["Discounts given", summary.kpis.discountTotal],
+      ["Discounted bills", summary.kpis.discountCount],
+      ["Returns", summary.kpis.returnsTotal],
+      ["Net Sales (Gross - Discounts - Returns)", summary.kpis.netSales],
+      ["VAT (in Net Sales)", summary.kpis.totalVat],
+      ["Net Sales excl. VAT", summary.kpis.netSalesExclVat],
+      ["Bills", summary.kpis.orderCount],
       ["Packaging Gross", summary.kpis.packagingGross],
       ["Packaging VAT", summary.kpis.packagingVat],
       ["Extra Gross", summary.kpis.extraChargeGross],
       ["Extra VAT", summary.kpis.extraChargeVat],
-      ["Discounts given", summary.kpis.discountTotal],
-      ["Discounted bills", summary.kpis.discountCount],
-      ["Sales at menu price (Gross + discounts)", summary.kpis.salesBeforeDiscount],
       [],
       ["Mode", "Count", "Excl. VAT", "VAT", "Total"],
       ...(["card", "cash", "returns", "total"] as const).map((k) => [
@@ -214,14 +216,15 @@ export function ReportsClient() {
       "Returns by return date",
       "--------------------------------",
       `Gross Sales: ${summary.kpis.grossSales}`,
+      `Discounts:  -${summary.kpis.discountTotal} (${summary.kpis.discountCount} bills)`,
+      `Returns:    -${summary.kpis.returnsTotal} (${summary.kpis.returnsCount})`,
       `Net Sales:   ${summary.kpis.netSales}`,
       `VAT:         ${summary.kpis.totalVat}`,
+      `Excl. VAT:   ${summary.kpis.netSalesExclVat}`,
       `Orders:      ${summary.kpis.orderCount}`,
       `AOV:         ${summary.kpis.aov}`,
-      `Returns:     ${summary.kpis.returnsTotal} (${summary.kpis.returnsCount})`,
       `Packaging:   ${summary.kpis.packagingGross} (VAT ${summary.kpis.packagingVat})`,
       `Extra:       ${summary.kpis.extraChargeGross} (VAT ${summary.kpis.extraChargeVat})`,
-      `Discounts:   ${summary.kpis.discountTotal} (${summary.kpis.discountCount} bills)`,
       "--------------------------------",
       "MODE  CNT        VAT      TOTAL",
       ...(["card", "cash", "returns", "total"] as const).map((k) => {
@@ -344,20 +347,22 @@ export function ReportsClient() {
           >
             {(
               [
+                ["Gross Sales", formatCurrency(Number(summary.kpis.grossSales)), "Menu price · before discounts & returns"],
                 [
-                  "Gross Sales",
-                  formatCurrency(Number(summary.kpis.grossSales)),
-                  Number(summary.kpis.discountTotal) > 0 ? "After discounts, before returns" : "Before returns",
+                  "Discounts given",
+                  `− ${formatCurrency(Number(summary.kpis.discountTotal))}`,
+                  `${summary.kpis.discountCount} ${summary.kpis.discountCount === 1 ? "bill" : "bills"}`,
                 ],
-                ["Net Sales", formatCurrency(Number(summary.kpis.netSales)), "After returns"],
-                ["VAT Collected", formatCurrency(Number(summary.kpis.totalVat)), "Net of returns"],
-                ["Orders", String(summary.kpis.orderCount), null],
-                ["Avg Order", formatCurrency(Number(summary.kpis.aov)), null],
                 [
                   "Returns",
-                  formatCurrency(Number(summary.kpis.returnsTotal)),
-                  `${summary.kpis.returnsCount} return(s) · VAT ${formatCurrency(Math.abs(Number(summary.payments.returns.vat)))}`,
+                  `− ${formatCurrency(Number(summary.kpis.returnsTotal))}`,
+                  `${summary.kpis.returnsCount} ${summary.kpis.returnsCount === 1 ? "return" : "returns"} · VAT ${formatCurrency(Math.abs(Number(summary.payments.returns.vat)))}`,
                 ],
+                ["Net Sales", formatCurrency(Number(summary.kpis.netSales)), "Gross − discounts − returns"],
+                ["VAT Collected", formatCurrency(Number(summary.kpis.totalVat)), "Included in Net Sales"],
+                ["Net Sales excl. VAT", formatCurrency(Number(summary.kpis.netSalesExclVat)), "Net Sales − VAT"],
+                ["Orders", String(summary.kpis.orderCount), null],
+                ["Avg Order", formatCurrency(Number(summary.kpis.aov)), "Net Sales ÷ orders"],
                 [
                   "Packaging",
                   formatCurrency(Number(summary.kpis.packagingGross)),
@@ -367,11 +372,6 @@ export function ReportsClient() {
                   "Extra charges",
                   formatCurrency(Number(summary.kpis.extraChargeGross)),
                   `VAT ${formatCurrency(Number(summary.kpis.extraChargeVat))}`,
-                ],
-                [
-                  "Discounts given",
-                  formatCurrency(Number(summary.kpis.discountTotal)),
-                  `${summary.kpis.discountCount} bill(s) · menu price ${formatCurrency(Number(summary.kpis.salesBeforeDiscount))}`,
                 ],
               ] as const
             ).map(([label, value, hint]) => (

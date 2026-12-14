@@ -471,7 +471,8 @@ describe("B. Volume: 400 orders × 1–26 lines, 12 tills in parallel", () => {
       SELECT COALESCE(SUM("grandTotal"),0)::text AS total, COALESCE(SUM("totalTax"),0)::text AS vat
       FROM "Return" WHERE to_char((("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours','YYYYMMDD') = ${today}`;
     const k = fresh.kpis;
-    expect(F(k.grossSales)).toBe(F(raw.gross));
+    expect(F(k.billedTotal)).toBe(F(raw.gross));
+    expect(F(k.grossSales)).toBe(F(raw.gross) + F(k.discountTotal));
     expect(k.orderCount).toBe(Number(raw.n));
     expect(F(k.returnsTotal)).toBe(-F(rawRet.total));
     expect(F(k.netSales)).toBe(F(raw.gross) + F(rawRet.total));

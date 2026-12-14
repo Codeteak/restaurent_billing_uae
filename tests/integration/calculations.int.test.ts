@@ -354,8 +354,11 @@ describe("5. Reports", () => {
 
     const k = fresh.kpis;
     const p = fresh.payments;
-    expect(fils(k.netSales)).toBe(fils(k.grossSales) - fils(k.returnsTotal));
-    expect(fils(p.card.total) + fils(p.cash.total)).toBe(fils(k.grossSales));
+    // Gross = menu price; Net = Gross − discounts − returns; Card + Cash = what the bills charged
+    expect(fils(k.netSales)).toBe(fils(k.grossSales) - fils(k.discountTotal) - fils(k.returnsTotal));
+    expect(fils(k.billedTotal)).toBe(fils(k.grossSales) - fils(k.discountTotal));
+    expect(fils(p.card.total) + fils(p.cash.total)).toBe(fils(k.billedTotal));
+    expect(fils(k.netSalesExclVat)).toBe(fils(k.netSales) - fils(k.totalVat));
     expect(fils(p.total.total)).toBe(fils(k.netSales));
     expect(fils(p.total.vat)).toBe(fils(k.totalVat));
     expect(p.card.count + p.cash.count).toBe(k.orderCount);

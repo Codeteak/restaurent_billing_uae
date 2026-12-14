@@ -128,7 +128,7 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
   L.push(rule(w));
   row("Bills", String(s.orderCount));
   row("Gross sales", s.grossSales);
-  if (Number(s.discountTotal)) row(`  Discounts given (${s.discountCount})`, s.discountTotal);
+  row(`Discounts (${s.discountCount})`, Number(s.discountTotal) ? `-${s.discountTotal}` : "0.00");
   row(`Returns (${s.returnsCount})`, Number(s.returnsTotal) ? `-${s.returnsTotal}` : "0.00");
   row("NET SALES", s.netSales);
   row("  VAT incl.", s.totalVat);

@@ -73,7 +73,7 @@ describe("session closing slip (thermal printer)", () => {
       check: { applicable: true, ok: true },
     };
     const sum = {
-      grossSales: "144.10", netSales: "144.10", totalVat: "6.87", orderCount: 4, returnsTotal: "0.00", returnsCount: 0,
+      grossSales: "148.00", netSales: "144.10", totalVat: "6.87", orderCount: 4, returnsTotal: "0.00", returnsCount: 0,
       discountTotal: "3.90", discountCount: 1, packagingGross: "0.00", extraChargeGross: "0.00", card: "99.00", cash: "45.10",
     };
     for (const pw of ["MM_56", "MM_80"] as const) {
@@ -81,6 +81,9 @@ describe("session closing slip (thermal printer)", () => {
       for (const l of lines) expect(l.length, l).toBeLessThanOrEqual(CHARS_PER_LINE[pw]);
       const text = lines.join("\n");
       expect(text).toMatch(/Returns \(0\)\s+0\.00/);
+      expect(text).toMatch(/Gross sales\s+148\.00/);
+      expect(text).toMatch(/Discounts \(1\)\s+-3\.90/);
+      expect(text).toMatch(/NET SALES\s+144\.10/);
       expect(text).not.toContain("-0.00");
       expect(text).toMatch(/Total difference\s+Over 1\.90/);
     }
