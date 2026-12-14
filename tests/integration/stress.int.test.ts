@@ -7,6 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
+import { cleanupLedger, ensureTestShift } from "./shift-helper";
 
 const dbUrl = process.env.DATABASE_URL || "";
 if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(dbUrl)) {
@@ -203,6 +204,7 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
 let today = "";
 
 beforeAll(async () => {
+  await ensureTestShift(prisma);
   const user = await prisma.user.findFirst({ where: { role: "ADMIN", isActive: true } });
   if (!user) throw new Error("Seed an ADMIN user in the local DB first");
   admin.id = user.id;
@@ -228,6 +230,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  await cleanupLedger(prisma, { orderIds });
   for (let i = 0; i < orderIds.length; i += 500) {
     const ids = orderIds.slice(i, i + 500);
     await prisma.return.deleteMany({ where: { orderId: { in: ids } } });

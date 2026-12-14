@@ -29,6 +29,7 @@ import {
   type ModifierTarget,
 } from "@/lib/modifiers";
 import { ModifierDialog } from "@/components/pos/ModifierDialog";
+import { SessionBar, StartSessionDialog, announceShiftChange, useCurrentShift } from "@/components/pos/SessionParts";
 import type { PosModifier } from "@/lib/types";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
@@ -89,9 +90,20 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   const store = usePosStore();
   const chargeTaxRate = settings?.defaultTaxRate ?? 5;
   const totals = store.getTotals(chargeTaxRate);
-  const canCheckout = store.canCheckout();
+  const { state: shiftState, shift } = useCurrentShift();
+  const [startSessionOpen, setStartSessionOpen] = useState(false);
+  // New bills need today's open session; editing a saved bill does not
+  const sessionBlock =
+    !shiftState || store.editingOrderId
+      ? null
+      : !shift
+        ? "Start a session first (count the drawer cash)"
+        : !shift.isToday
+          ? "Close the earlier day's session first"
+          : null;
+  const canCheckout = store.canCheckout() && !sessionBlock;
   const extraLabel = store.extraChargeLabel.trim() || "Extra charge";
-  const checkoutBlockReason = store.getCheckoutBlockReason();
+  const checkoutBlockReason = store.getCheckoutBlockReason() ?? sessionBlock;
   const checkoutHint = store.getCheckoutHint();
   const customerLive = validateCustomerCheckout({
     name: store.customerName,
@@ -221,6 +233,11 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
       }
     }
     const cart = usePosStore.getState();
+    if (sessionBlock) {
+      toast.error(sessionBlock);
+      if (!shift) setStartSessionOpen(true);
+      return;
+    }
     if (cart.discount && !isAdmin && !cart.editingOrderId) {
       toast.error("Only the shop admin can give a discount — remove it or switch to admin");
       setBillDetailsOpen(true);
@@ -258,6 +275,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
 
       if (!res.ok) {
         toast.error(res.error);
+        if ("noSession" in res && res.noSession) announceShiftChange();
         return;
       }
 
@@ -728,6 +746,12 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
 
       {/* Totals + actions — compact sticky footer */}
       <div className="shrink-0 border-t px-2.5 py-2 space-y-1.5 bg-muted/40">
+        <SessionBar shift={shift} state={shiftState} onStart={() => setStartSessionOpen(true)} />
+        <StartSessionDialog
+          open={startSessionOpen}
+          onOpenChange={setStartSessionOpen}
+          lastClosed={shiftState?.lastClosed}
+        />
         <div className="flex justify-between text-xs text-muted-foreground">
           <span>
             Excl. VAT {formatCurrency(totals.subtotalExclTax)} · VAT{" "}

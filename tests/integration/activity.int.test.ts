@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
+import { cleanupLedger, ensureTestShift } from "./shift-helper";
 
 const dbUrl = process.env.DATABASE_URL || "";
 if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(dbUrl)) {
@@ -59,6 +60,7 @@ const line = (p: { id: string; sku: string }, qty: number, modifiers: Array<{ id
 const base = { customerName: "Ali", paymentMethod: "CASH" as const, packagingChargeAed: 0, extraChargeAed: 0 };
 
 beforeAll(async () => {
+  await ensureTestShift(prisma);
   for (const who of ["admin", "cashier"] as const) {
     const u = await prisma.user.create({
       data: { email: `${who}-${TAG}@test.local`, name: users[who].name, role: who === "admin" ? "ADMIN" : "CASHIER" },
@@ -74,6 +76,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupLedger(prisma, { orderIds, userIds: [users.admin.id, users.cashier.id] });
   for (const id of orderIds) {
     await prisma.returnItem.deleteMany({ where: { return: { orderId: id } } });
     await prisma.return.deleteMany({ where: { orderId: id } });

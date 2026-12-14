@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { formatModifierList } from "@/lib/modifiers";
-import { isWithinEditWindow } from "@/lib/orders/return-policy";
+import { EDIT_WINDOW_HOURS, isWithinEditWindow } from "@/lib/orders/return-policy";
 import { useRouter } from "next/navigation";
 import { getCurrentUser } from "@/app/actions/auth";
 import { processReturnAction, voidOrderAction } from "@/app/actions/orders";
@@ -708,7 +708,7 @@ export function OrdersClient() {
                   title={
                     isWithinEditWindow(selected.createdAt)
                       ? undefined
-                      : "Older than 12 hours — use Process Return"
+                      : `Older than ${EDIT_WINDOW_HOURS} hours — use Process Return`
                   }
                   onClick={() => {
                     loadForEdit({
@@ -740,7 +740,7 @@ export function OrdersClient() {
                     router.push("/pos");
                   }}
                 >
-                  {isWithinEditWindow(selected.createdAt) ? "Edit Order" : "Edit Order (12h passed)"}
+                  {isWithinEditWindow(selected.createdAt) ? "Edit Order" : `Edit Order (${EDIT_WINDOW_HOURS}h passed)`}
                 </Button>
                 <Button
                   className="h-11 w-full"

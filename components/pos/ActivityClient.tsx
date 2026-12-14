@@ -22,6 +22,7 @@ const FILTERS: Array<{ id: ActivityFilter; label: string }> = [
   { id: "voids", label: "Cancelled bills" },
   { id: "returns", label: "Returns" },
   { id: "discounts", label: "Discounts" },
+  { id: "sessions", label: "Sessions & cash" },
 ];
 
 const KIND_STYLE: Record<ActivityKind, string> = {
@@ -33,6 +34,7 @@ const KIND_STYLE: Record<ActivityKind, string> = {
   void: "bg-red-100 text-red-900",
   return: "bg-violet-100 text-violet-900",
   discount: "bg-emerald-100 text-emerald-900",
+  session: "bg-teal-100 text-teal-900",
 };
 
 /** Admin: who did what and when (shop time), in plain English. */

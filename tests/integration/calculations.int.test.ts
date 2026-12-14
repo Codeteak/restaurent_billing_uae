@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
+import { cleanupLedger, ensureTestShift } from "./shift-helper";
 
 const dbUrl = process.env.DATABASE_URL || "";
 if (!/@(127\.0\.0\.1|localhost)(:\d+)?\//.test(dbUrl)) {
@@ -90,6 +91,7 @@ async function returnItems(orderId: string, items: { orderItemId: string; qty: n
 const today = dubaiDateKey();
 
 beforeAll(async () => {
+  await ensureTestShift(prisma);
   const user = await prisma.user.findFirst({ where: { role: "ADMIN", isActive: true } });
   if (!user) throw new Error("Seed an ADMIN user in the local DB first");
   admin.id = user.id;
@@ -109,6 +111,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupLedger(prisma, { orderIds });
   await prisma.return.deleteMany({ where: { orderId: { in: orderIds } } });
   await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
   await prisma.product.deleteMany({ where: { sku: { startsWith: RUN } } });
@@ -394,17 +397,18 @@ describe("5. Reports", () => {
     expect(s.reconcile).toMatchObject({ equalsGross: true, equalsNetSales: true, equalsVat: true });
   });
 
-  it("Asia/Dubai boundary: 00:30 Dubai (20:30 UTC prev day) belongs to the Dubai date", async () => {
-    expect(dubaiDateKey(new Date("2019-12-31T20:30:00Z"))).toBe("20200101");
-    expect(dubaiDateKey(new Date("2019-12-31T19:59:59.999Z"))).toBe("20191231");
-    expect(dubaiYmd(new Date("2019-12-31T20:30:00Z"))).toBe("2020-01-01");
+  it("business day 05:00→05:00 Dubai: a 00:30 bill belongs to the evening before", async () => {
+    expect(dubaiDateKey(new Date("2019-12-31T20:30:00Z"))).toBe("20191231"); // 00:30 Dubai, 1 Jan
+    expect(dubaiDateKey(new Date("2020-01-01T00:59:59.999Z"))).toBe("20191231"); // 04:59 Dubai
+    expect(dubaiDateKey(new Date("2020-01-01T01:00:00Z"))).toBe("20200101"); // 05:00 Dubai
+    expect(dubaiYmd(new Date("2019-12-31T20:30:00Z"))).toBe("2019-12-31");
 
     const order = await createOrder([cartLine(P.INC105, 1)]);
     await prisma.order.update({ where: { id: order.id }, data: { createdAt: new Date("2019-12-31T20:30:00Z") } });
     await recalculateSalesSummaryAction({ preset: "custom", from: "2019-12-31", to: "2020-01-01" });
-    expect((await rollup("20200101")).grossSalesFils).toBe(10500);
-    expect((await rollup("20191231")).grossSalesFils).toBe(0);
-    const s = await getSalesSummaryAction({ preset: "custom", from: "2020-01-01", to: "2020-01-01" });
+    expect((await rollup("20191231")).grossSalesFils).toBe(10500);
+    expect((await rollup("20200101")).grossSalesFils).toBe(0);
+    const s = await getSalesSummaryAction({ preset: "custom", from: "2019-12-31", to: "2019-12-31" });
     expect(s.kpis.orderCount).toBe(1);
     expect(s.payments.card.vat).toBe("5.00");
   });

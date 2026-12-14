@@ -12,6 +12,9 @@ export const ACTIVITY_ACTIONS = [
   "ORDER_VOID",
   "ORDER_RETURN",
   "ORDER_DISCOUNT",
+  "SHIFT_OPEN",
+  "SHIFT_CLOSE",
+  "CASH_MOVE",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -22,6 +25,7 @@ export const ACTIVITY_FILTERS = {
   voids: ["ORDER_VOID"],
   returns: ["ORDER_RETURN"],
   discounts: ["ORDER_DISCOUNT"],
+  sessions: ["SHIFT_OPEN", "SHIFT_CLOSE", "CASH_MOVE"],
 } as const satisfies Record<string, readonly ActivityAction[]>;
 export type ActivityFilter = keyof typeof ACTIVITY_FILTERS;
 
@@ -33,7 +37,8 @@ export type ActivityKind =
   | "edit"
   | "void"
   | "return"
-  | "discount";
+  | "discount"
+  | "session";
 
 export interface ActivityEntry {
   id: string;
@@ -346,6 +351,40 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
         summary: `${who} returned items from ${bill}. Refund ${aed(after.grandTotal)}.`,
         details,
         orderNumber,
+      };
+    }
+    case "SHIFT_OPEN": {
+      const details: string[] = [];
+      if (str(after.note)) details.push(`Note: ${str(after.note)}`);
+      return {
+        ...base,
+        kind: "session",
+        title: "Session started",
+        summary: `${who} started a session with ${aed(after.openingCash)} cash in the drawer.`,
+        details,
+      };
+    }
+    case "SHIFT_CLOSE": {
+      const v = num(after.variance) ?? 0;
+      const result = v === 0 ? "Cash matched exactly." : v > 0 ? `Cash was over by ${aed(v)}.` : `Cash was short by ${aed(v)}.`;
+      const details = [
+        `Opening cash: ${aed(after.openingCash)}`,
+        `Expected in drawer: ${aed(after.expectedCash)}`,
+        `Counted: ${aed(after.countedCash)}`,
+        `Bills: ${num(after.bills) ?? 0} · total ${aed(after.billsTotal)} · card ${aed(after.cardTotal)}`,
+      ];
+      if (str(after.openedBy)) details.push(`Session was started by ${str(after.openedBy)}`);
+      if (str(after.note)) details.push(`Note: ${str(after.note)}`);
+      return { ...base, kind: "session", title: "Session closed", summary: `${who} closed the session. ${result}`, details };
+    }
+    case "CASH_MOVE": {
+      const out = after.type === "OUT";
+      return {
+        ...base,
+        kind: "session",
+        title: out ? "Cash taken out" : "Cash put in",
+        summary: `${who} ${out ? "took" : "put"} ${aed(after.amount)} ${out ? "out of" : "into"} the drawer.`,
+        details: reason ? [`Reason: ${reason}`] : [],
       };
     }
     case "ORDER_DISCOUNT": {

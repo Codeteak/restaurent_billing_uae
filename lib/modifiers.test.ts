@@ -170,7 +170,8 @@ describe("modifier helpers", () => {
 });
 
 describe("edit window", () => {
-  it("allows 12 hours, then blocks", () => {
+  it("allows 24 hours, then blocks", () => {
+    expect(EDIT_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
     const now = Date.UTC(2026, 11, 13, 12);
     expect(isWithinEditWindow(new Date(now - EDIT_WINDOW_MS), now)).toBe(true);
     expect(isWithinEditWindow(new Date(now - EDIT_WINDOW_MS - 1), now)).toBe(false);

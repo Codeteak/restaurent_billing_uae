@@ -50,6 +50,7 @@ import {
 import type { ReturnPrintLine } from "@/lib/print/types";
 import { EDIT_WINDOW_ERROR, isWithinEditWindow } from "@/lib/orders/return-policy";
 import { Prisma } from "@prisma/client";
+import { editLedgerRows, lockOpenShift, shiftErrorForNewBill, writeLedger } from "@/lib/shift/ledger";
 
 type OrderItemRow = {
   id: string;
@@ -75,6 +76,7 @@ function failure(e: unknown, fallback: string) {
   const message = e instanceof Error ? e.message : "";
   if (message === "UNAUTHORIZED") return { ok: false as const, error: "Session expired — log in again" };
   if (message === "FORBIDDEN") return { ok: false as const, error: "Not allowed for this user" };
+  if (message.startsWith("SHIFT:")) return { ok: false as const, error: message.slice(6), noSession: true as const };
   console.error(fallback, e);
   return { ok: false as const, error: `${fallback} — check your connection and try again` };
 }
@@ -555,7 +557,7 @@ function computeKotDiffs(before: KotSide[], after: KotSide[]): KotLineDiff[] {
   return diffs;
 }
 
-const ORDER_FULL_INCLUDE = { items: true, createdBy: { select: { name: true } } } as const;
+const ORDER_FULL_INCLUDE = { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } } as const;
 
 /** Bill lines for the activity log: what was on the bill, with prices and add-ons. */
 function auditItems(
@@ -635,6 +637,14 @@ async function createOrder(input: unknown) {
   const discount = normalizeBillDiscount(parsed.data.discount ?? null);
   if (discount && user.role !== "ADMIN") return { ok: false as const, error: DISCOUNT_ADMIN_ONLY };
 
+  // Bills belong to the open session of today's business day (checked again under lock below)
+  const openShift = await prisma.shift.findFirst({
+    where: { status: "OPEN" },
+    select: { id: true, businessDate: true },
+  });
+  const shiftError = shiftErrorForNewBill(openShift, new Date());
+  if (shiftError) return { ok: false as const, error: shiftError, noSession: true as const };
+
   // Parallel: catalog authorize + cached tax rate (0 ShopSettings DB hit when warm)
   const [authorized, chargeTaxRate] = await Promise.all([
     authorizeCartItems(parsed.data.items),
@@ -672,6 +682,11 @@ async function createOrder(input: unknown) {
   let order;
   try {
     order = await prisma.$transaction(async (tx) => {
+      // FOR SHARE: a session close waits for this bill, and a bill can't land in a closed session
+      const shift = await lockOpenShift(tx);
+      const lockedShiftError = shiftErrorForNewBill(shift, createdAt);
+      if (lockedShiftError) throw new Error(`SHIFT:${lockedShiftError}`);
+
       // Atomic daily token / order seq (row-level UPSERT — no COUNT(*) / table lock)
       const counter = await tx.orderCounter.upsert({
         where: { dateKey },
@@ -695,6 +710,7 @@ async function createOrder(input: unknown) {
             : null,
           ...orderMoneyData(built),
           createdById: user.id,
+          shiftId: shift!.id,
           items: { create: built.rows },
         },
         include: ORDER_FULL_INCLUDE,
@@ -715,6 +731,15 @@ async function createOrder(input: unknown) {
           },
         },
       });
+
+      await writeLedger(tx, { shiftId: shift!.id, userId: user.id, at: createdAt }, [
+        {
+          kind: "SALE",
+          method: created.paymentMethod,
+          amountFils: toFils(decimalToNumber(created.grandTotal)),
+          orderId: created.id,
+        },
+      ]);
 
       const given = auditDiscount(created);
       if (given) {
@@ -787,7 +812,7 @@ async function editOrder(input: unknown) {
   // Load + authorize outside tx (catalog RTT must not hold PgBouncer interactive tx)
   const existing = await prisma.order.findUnique({
     where: { id: parsed.data.orderId },
-    include: { items: true, createdBy: { select: { name: true } } },
+    include: { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } },
   });
   if (!existing) return { ok: false as const, error: "Order not found" };
   if (
@@ -881,6 +906,7 @@ async function editOrder(input: unknown) {
         throw new Error("Order changed — reload and try again");
       }
 
+      const shift = await lockOpenShift(tx);
       await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
       const order = await tx.order.update({
         where: { id: existing.id },
@@ -896,7 +922,7 @@ async function editOrder(input: unknown) {
           updatedById: user.id,
           items: { create: built.rows },
         },
-        include: { items: true, createdBy: { select: { name: true } } },
+        include: { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } },
       });
 
       await tx.auditLog.create({
@@ -942,6 +968,19 @@ async function editOrder(input: unknown) {
           },
         },
       });
+
+      // Drawer: the difference lands in the session open now (money moves now)
+      await writeLedger(
+        tx,
+        { shiftId: shift?.id ?? null, userId: user.id, at: new Date() },
+        editLedgerRows({
+          orderId: order.id,
+          prevMethod: existing.paymentMethod,
+          prevTotalFils: toFils(decimalToNumber(existing.grandTotal)),
+          nextMethod: order.paymentMethod,
+          nextTotalFils: toFils(decimalToNumber(order.grandTotal)),
+        })
+      );
 
       const wasDiscount = auditDiscount(existing);
       const nowDiscount = auditDiscount(order);
@@ -1047,10 +1086,21 @@ async function voidOrder(input: unknown) {
         discountGross: decimalToNumber(locked.discountGross),
       });
 
+      const shift = await lockOpenShift(tx);
+      await writeLedger(tx, { shiftId: shift?.id ?? null, userId: user.id, at: new Date() }, [
+        {
+          kind: "VOID",
+          method: locked.paymentMethod,
+          amountFils: -toFils(decimalToNumber(locked.grandTotal)),
+          orderId: locked.id,
+          reason: sanitizeText(parsed.data.reason, 200),
+        },
+      ]);
+
       const updated = await tx.order.update({
         where: { id: locked.id },
         data: { status: "VOID", updatedById: user.id },
-        include: { items: true, createdBy: { select: { name: true } } },
+        include: { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } },
       });
 
       await tx.auditLog.create({
@@ -1113,7 +1163,7 @@ async function processReturn(input: unknown) {
 
   const order = await prisma.order.findUnique({
     where: { id: parsed.data.orderId },
-    include: { items: true, createdBy: { select: { name: true } } },
+    include: { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } },
   });
   if (!order) return { ok: false as const, error: "Order not found" };
   if (order.status === "VOID" || order.status === "RETURNED") {
@@ -1166,7 +1216,7 @@ async function processReturn(input: unknown) {
       }
       // An edit may have replaced the lines/charges since the unlocked read — price from the locked state
       const [current, priorRows] = await Promise.all([
-        tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } }),
+        tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: { orderBy: { id: "asc" } } } }),
         tx.returnItem.groupBy({
           by: ["orderItemId"],
           where: { return: { orderId: order.id } },
@@ -1312,8 +1362,21 @@ async function processReturn(input: unknown) {
           createdById: user.id,
           items: { create: returnRows },
         },
-        include: { items: true },
+        include: { items: { orderBy: { id: "asc" } } },
       });
+
+      // Refund is paid back the way the bill was paid, in the session open now
+      const shift = await lockOpenShift(tx);
+      await writeLedger(tx, { shiftId: shift?.id ?? null, userId: user.id, at: returnedAt }, [
+        {
+          kind: "REFUND",
+          method: current.paymentMethod,
+          amountFils: totalFils === 0 ? 0 : -Math.abs(totalFils),
+          orderId: order.id,
+          returnId: ret.id,
+          reason,
+        },
+      ]);
 
       const updated = await tx.order.update({
         where: { id: order.id },
@@ -1321,7 +1384,7 @@ async function processReturn(input: unknown) {
           status: fullReturn ? "RETURNED" : "PARTIALLY_RETURNED",
           updatedById: user.id,
         },
-        include: { items: true, createdBy: { select: { name: true } } },
+        include: { items: { orderBy: { id: "asc" } }, createdBy: { select: { name: true } } },
       });
 
       await tx.auditLog.create({

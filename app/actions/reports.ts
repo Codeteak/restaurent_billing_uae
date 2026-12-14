@@ -300,11 +300,12 @@ async function rebuildDailySummary(
     extra_v_fils: number | bigint;
   };
 
+  // Day key = business day (05:00 → 05:00 Dubai), same as dubaiDateKey (BUSINESS_DAY_START_HOUR = 5).
   // EXCLUSIVE lock: concurrent order/return deltas wait, so a sale can't land between
   // the aggregate read and the overwrite (it applies on top after commit instead).
   await tx.$executeRaw`LOCK TABLE "DailySalesSummary" IN EXCLUSIVE MODE`;
   const orderDays = await tx.$queryRaw<DayAgg[]>`
-      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+      SELECT to_char(((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
@@ -324,7 +325,7 @@ async function rebuildDailySummary(
       GROUP BY 1
   `;
   const returnDays = await tx.$queryRaw<RetDayAgg[]>`
-      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai', 'YYYYMMDD') AS date_key,
+      SELECT to_char(((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
              COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,

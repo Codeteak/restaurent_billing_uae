@@ -33,6 +33,7 @@ import {
   BarChart3,
   Settings,
   LogOut,
+  Wallet,
   UserRound,
   History,
 } from "lucide-react";
@@ -40,6 +41,7 @@ import {
 const nav = [
   { href: "/pos", label: "POS", icon: LayoutGrid, roles: ["ADMIN", "CASHIER"] },
   { href: "/orders", label: "Orders", icon: ClipboardList, roles: ["ADMIN", "CASHIER"] },
+  { href: "/session", label: "Session", icon: Wallet, roles: ["ADMIN", "CASHIER"] },
   { href: "/products", label: "Products", icon: Package, roles: ["ADMIN"] },
   { href: "/reports", label: "Reports", icon: BarChart3, roles: ["ADMIN"] },
   { href: "/activity", label: "Activity", icon: History, roles: ["ADMIN"] },

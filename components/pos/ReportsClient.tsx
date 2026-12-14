@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ListSkeleton } from "@/components/pos/PageSkeleton";
+import { DailyClosing } from "@/components/pos/DailyClosing";
 import { toast } from "sonner";
 
 type Summary = Awaited<ReturnType<typeof getSalesSummaryAction>>;
@@ -30,7 +31,7 @@ const presets: { id: ReportPreset; label: string }[] = [
   { id: "custom", label: "Custom" },
 ];
 
-type Tab = "overview" | "products";
+type Tab = "overview" | "products" | "closing";
 
 /** Analytics GROUP BY is heavier — reuse a cached result this long before revalidating. */
 const ANALYTICS_FRESH_MS = 30_000;
@@ -267,11 +268,11 @@ export function ReportsClient() {
       {preset === "custom" && (
         <div className="flex flex-col sm:flex-row flex-wrap gap-2 items-stretch sm:items-end">
           <div className="flex-1 min-w-[140px]">
-            <div className="text-xs mb-1 text-muted-foreground">From (Dubai)</div>
+            <div className="text-xs mb-1 text-muted-foreground">From (business day)</div>
             <Input type="date" className="h-11" value={from} onChange={(e) => setFrom(e.target.value)} />
           </div>
           <div className="flex-1 min-w-[140px]">
-            <div className="text-xs mb-1 text-muted-foreground">To (Dubai)</div>
+            <div className="text-xs mb-1 text-muted-foreground">To (business day)</div>
             <Input type="date" className="h-11" value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
           <Button
@@ -287,7 +288,8 @@ export function ReportsClient() {
       )}
 
       <p className="text-xs text-muted-foreground">
-        Returns counted by return date (Asia/Dubai). Order sales by order date.
+        Each business day runs 5:00 AM to the next day 5:00 AM (Dubai), so late-night bills count on the
+        evening they belong to. Sales by bill date, returns by return date.
       </p>
 
       <div className="flex flex-wrap gap-2">
@@ -307,9 +309,19 @@ export function ReportsClient() {
         >
           Product Sales & Detailed Analytics
         </Button>
+        <Button
+          type="button"
+          variant={tab === "closing" ? "default" : "outline"}
+          className="h-11"
+          onClick={() => setTab("closing")}
+        >
+          Daily closing & sessions
+        </Button>
       </div>
 
-      {!summary ? (
+      {tab === "closing" && <DailyClosing />}
+
+      {!summary && tab !== "closing" ? (
         <div className="space-y-4 animate-pulse" role="status" aria-busy="true" aria-label="Loading report">
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {Array.from({ length: 8 }).map((_, i) => (

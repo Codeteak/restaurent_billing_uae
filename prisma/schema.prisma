@@ -52,6 +52,9 @@ enum AuditAction {
   ORDER_VOID
   ORDER_RETURN
   ORDER_DISCOUNT
+  SHIFT_OPEN
+  SHIFT_CLOSE
+  CASH_MOVE
   PRODUCT_CREATE
   PRODUCT_UPDATE
   PRODUCT_BULK_UPSERT
@@ -73,10 +76,13 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  createdOrders Order[]    @relation("OrderCreatedBy")
-  updatedOrders Order[]    @relation("OrderUpdatedBy")
+  createdOrders Order[]      @relation("OrderCreatedBy")
+  updatedOrders Order[]      @relation("OrderUpdatedBy")
   auditLogs     AuditLog[]
   returns       Return[]
+  shiftsOpened  Shift[]      @relation("ShiftOpenedBy")
+  shiftsClosed  Shift[]      @relation("ShiftClosedBy")
+  shiftEntries  ShiftEntry[]
 }
 
 model ShopSettings {
@@ -205,6 +211,11 @@ model Order {
   clientRequestId        String?       @unique
 
   createdBy User        @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  /**
+   * Session (shift) the bill was made in; null for bills from before sessions existed.
+   */
+  shiftId   String?
+  shift     Shift?      @relation(fields: [shiftId], references: [id])
   updatedBy User?       @relation("OrderUpdatedBy", fields: [updatedById], references: [id])
   items     OrderItem[]
   returns   Return[]
@@ -218,6 +229,7 @@ model Order {
   @@index([paymentMethod, createdAt(sort: Desc)])
   // Prefix / exact search
   @@index([customerPhone])
+  @@index([shiftId])
 }
 
 model OrderItem {
@@ -356,4 +368,84 @@ model DailySalesSummary {
   discountFils       Int      @default(0)
   discountOrders     Int      @default(0)
   updatedAt          DateTime @updatedAt
+}
+
+enum ShiftStatus {
+  OPEN
+  CLOSED
+}
+
+/**
+ * Money events that move the drawer / card machine during a session.
+ */
+enum ShiftEntryKind {
+  SALE
+  EDIT
+  VOID
+  REFUND
+  CASH_IN
+  CASH_OUT
+}
+
+/**
+ * A till session ("shift"): opened with the cash in the drawer, closed with the
+ * cash counted. Only one session is open at a time (partial unique index in SQL).
+ * businessDate = business day (05:00 → 05:00) the session was opened in.
+ */
+model Shift {
+  id            String      @id @default(cuid())
+  businessDate  String
+  status        ShiftStatus @default(OPEN)
+  openedAt      DateTime    @default(now())
+  openedById    String
+  openingCash   Decimal     @db.Decimal(12, 2)
+  openingNote   String?
+  closedAt      DateTime?
+  closedById    String?
+  countedCash   Decimal?    @db.Decimal(12, 2)
+  expectedCash  Decimal?    @db.Decimal(12, 2)
+  /**
+   * countedCash − expectedCash (negative = short).
+   */
+  cashVariance  Decimal?    @db.Decimal(12, 2)
+  closingNote   String?
+  /**
+   * Closing report frozen at close (same shape as the live session report).
+   */
+  closingReport Json?
+
+  openedBy User         @relation("ShiftOpenedBy", fields: [openedById], references: [id])
+  closedBy User?        @relation("ShiftClosedBy", fields: [closedById], references: [id])
+  entries  ShiftEntry[]
+  orders   Order[]
+
+  @@index([businessDate])
+  @@index([status])
+  @@index([openedAt(sort: Desc)])
+}
+
+/**
+ * Drawer / card ledger. amount is signed (AED): + money in, − money out.
+ * SALE +bill · EDIT ±change · VOID −bill · REFUND −refund · CASH_IN + · CASH_OUT −.
+ * shiftId null = happened while no session was open (shown on the daily report).
+ */
+model ShiftEntry {
+  id           String         @id @default(cuid())
+  shiftId      String?
+  businessDate String
+  kind         ShiftEntryKind
+  method       PaymentMethod
+  amount       Decimal        @db.Decimal(12, 2)
+  orderId      String?
+  returnId     String?
+  reason       String?
+  createdById  String
+  createdAt    DateTime       @default(now())
+
+  shift     Shift? @relation(fields: [shiftId], references: [id])
+  createdBy User   @relation(fields: [createdById], references: [id])
+
+  @@index([shiftId])
+  @@index([businessDate])
+  @@index([orderId])
 }
