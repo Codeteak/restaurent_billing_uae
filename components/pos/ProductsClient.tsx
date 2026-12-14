@@ -18,6 +18,7 @@ import {
   syncCatalogFromServer,
 } from "@/lib/catalog/memory";
 import { previewUnitPrice } from "@/lib/tax/vat";
+import { canonicalCategory, cleanCategory } from "@/lib/products/category";
 import type { PosProduct, ShopSettingsDTO } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -41,7 +42,7 @@ const emptyForm = (settings?: ShopSettingsDTO | null) => ({
   sku: "",
   name: "",
   nameAlt: "",
-  category: "Hot Drinks",
+  category: "",
   price: 10,
   taxRate: settings?.defaultTaxRate ?? 5,
   taxInclusive: true,
@@ -73,6 +74,16 @@ export function ProductsClient() {
   const [pending, start] = useTransition();
   const [modifiersOpen, setModifiersOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
+  /** Existing categories (one spelling each) for the category suggestions. */
+  const categories = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const p of allProducts) {
+      const k = cleanCategory(p.category).toLocaleLowerCase("en");
+      if (k && !seen.has(k)) seen.set(k, p.category);
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [allProducts]);
+  const categoryWillBe = canonicalCategory(form.category, categories);
 
   const refreshFromDexie = useCallback(async () => {
     const list = await loadAdminCatalogFromDexie();
@@ -211,7 +222,7 @@ export function ProductsClient() {
         sku: "HD-999",
         name: "Sample Item",
         nameAlt: "عنصر تجريبي",
-        category: "Hot Drinks",
+        category: "Drinks",
         price: 10,
         taxRate: 5,
         taxInclusive: true,
@@ -476,12 +487,29 @@ export function ProductsClient() {
               />
             </div>
             <div className="grid gap-1">
-              <Label>Category</Label>
+              <Label htmlFor="product-category">Category</Label>
               <Input
+                id="product-category"
                 className="h-11"
+                list="product-categories"
+                placeholder="Pick or type a category"
+                autoComplete="off"
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
               />
+              <datalist id="product-categories">
+                {categories.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+              {categoryWillBe && categoryWillBe !== form.category.trim() && (
+                <p className="text-xs text-muted-foreground">
+                  Will be saved in the existing category &ldquo;{categoryWillBe}&rdquo;
+                </p>
+              )}
+              {cleanCategory(form.category) && !categories.includes(categoryWillBe) && (
+                <p className="text-xs text-amber-700">New category &ldquo;{categoryWillBe}&rdquo;</p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="grid gap-1">

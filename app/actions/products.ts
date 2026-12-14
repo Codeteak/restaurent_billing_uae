@@ -12,6 +12,7 @@ import {
   sanitizeMultiline,
 } from "@/lib/sanitize";
 import { decimalToNumber } from "@/lib/money";
+import { canonicalCategory, categoryResolver, cleanCategory } from "@/lib/products/category";
 import { roundAed } from "@/lib/tax/vat";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import type { PosProduct } from "@/lib/types";
@@ -257,11 +258,21 @@ export async function upsertProductAction(input: unknown) {
   const settings = await prisma.shopSettings.findUnique({ where: { id: "default" } });
   const taxRate = parsed.data.taxRate ?? decimalToNumber(settings?.defaultTaxRate ?? 5);
 
+  // Same category whatever the case: "drinks" joins the existing "Drinks"
+  const sku = sanitizeSku(parsed.data.sku);
+  const otherCategories = await prisma.product.findMany({
+    where: { NOT: { sku } },
+    distinct: ["category"],
+    select: { category: true },
+  });
+  const category = canonicalCategory(parsed.data.category, otherCategories.map((c) => c.category));
+  if (!category) return { ok: false as const, error: "Enter a category" };
+
   const data = {
-    sku: sanitizeSku(parsed.data.sku),
+    sku,
     name: sanitizeText(parsed.data.name, 160),
     nameAlt: parsed.data.nameAlt ? sanitizeText(parsed.data.nameAlt, 160) : null,
-    category: sanitizeText(parsed.data.category, 80),
+    category,
     price: parsed.data.price,
     taxRate,
     taxInclusive: parsed.data.taxInclusive,
@@ -322,6 +333,10 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
       preview.errors.push({ row: index + 1, error: parsed.error.issues[0]?.message || "Invalid row" });
       return;
     }
+    if (!cleanCategory(parsed.data.category)) {
+      preview.errors.push({ row: index + 1, error: "Enter a category" });
+      return;
+    }
     valid.push({
       ...parsed.data,
       sku: sanitizeSku(parsed.data.sku),
@@ -349,6 +364,13 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
   const skus = valid.map((v) => v.sku);
   const existing = await prisma.product.findMany({ where: { sku: { in: skus } } });
   const existingMap = new Map(existing.map((e) => [e.sku, e]));
+  // Categories match whatever the case; rows in this file may also fix a category's spelling
+  const otherCategories = await prisma.product.findMany({
+    where: { sku: { notIn: skus } },
+    distinct: ["category"],
+    select: { category: true },
+  });
+  const resolveCategory = categoryResolver(otherCategories.map((c) => c.category));
 
   const saved: PosProduct[] = [];
   let created = 0;
@@ -363,7 +385,7 @@ export async function bulkUpsertProductsAction(rows: unknown[]) {
         sku: v.sku,
         name: sanitizeText(v.name, 160),
         nameAlt: v.nameAlt ? sanitizeText(v.nameAlt, 160) : null,
-        category: sanitizeText(v.category, 80),
+        category: resolveCategory(v.category),
         price: v.price,
         taxRate: v.taxRate,
         taxInclusive: v.taxInclusive,

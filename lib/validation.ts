@@ -328,7 +328,7 @@ export const productInputSchema = z.object({
   sku: z.string().min(1).max(64),
   name: z.string().min(1).max(160),
   nameAlt: z.string().max(160).optional().nullable(),
-  category: z.string().min(1).max(80),
+  category: z.string().trim().min(1, "Enter a category").max(80),
   /** Rounded to whole fils here so DB value, form preview and billing agree (e.g. CSV 1.005 → 1.01). */
   price: z.coerce
     .number()
