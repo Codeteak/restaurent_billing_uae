@@ -1,5 +1,5 @@
 /**
- * LOCAL DEMO — "the admin forgot to close last night's session".
+ * LOCAL DEMO — "nobody closed last night's session".
  *
  *   npm run demo:forgot-close
  *
@@ -41,7 +41,7 @@ const { addDubaiDays, dubaiDateKey, dubaiYmd, startOfDubaiDay, formatDubai } = a
 
 const prisma = new PrismaClient();
 
-describe("demo: admin forgot to close last night's session", () => {
+describe("demo: nobody closed last night's session", () => {
   it("sets up the scenario", async () => {
     const users = await prisma.user.findMany({ where: { email: { in: ["admin@yaadro.ae", "cashier1@yaadro.ae"] } } });
     const a = users.find((u) => u.role === "ADMIN");
@@ -128,10 +128,8 @@ describe("demo: admin forgot to close last night's session", () => {
     expect(cur.shift).toMatchObject({ id: shiftId, isToday: false, businessDate: yKey });
     const newBill = await createOrderAction(bill("CASH", "New customer", [line("DR-01", 1)]));
     const newSession = await shifts.openShiftAction({ openingCash: 0 });
-    const cashierClose = await shifts.closeShiftAction({ countedCash: 258 });
     expect(newBill.ok).toBe(false);
     expect(newSession.ok).toBe(false);
-    expect(cashierClose.ok).toBe(false);
     session.current = admin;
     const rep = await shifts.getShiftReportAction();
     if (!rep.ok || !rep.report) throw new Error("report");
@@ -139,7 +137,7 @@ describe("demo: admin forgot to close last night's session", () => {
     expect(rep.report.card.net).toBe(21);
 
     process.stdout.write(`
-================ DEMO READY: admin forgot to close ================
+================ DEMO READY: session left open ================
 ${stale.count ? `(closed ${stale.count} session(s) left open before the reset)\n` : ""}Session from ${formatDubai(at(15, 0), "EEE dd MMM")} is still OPEN
   started ${formatDubai(at(15, 0), "dd MMM HH:mm")} by ${cashier.name} with AED 200.00
   bills: 16:20 cash 78 · 19:45 card 21 · 21:10 cash 38 (voided 21:25) · 23:30 cash 15
@@ -149,12 +147,11 @@ ${stale.count ? `(closed ${stale.count} session(s) left open before the reset)\n
 What the shop sees right now:
   cashier makes a bill  -> ${newBill.ok ? "allowed?!" : newBill.error}
   cashier starts a new session -> ${newSession.ok ? "allowed?!" : newSession.error}
-  cashier closes        -> ${cashierClose.ok ? "allowed?!" : cashierClose.error}
 
 To fix (try it in the browser):
-  1. Log in as the admin -> Session page -> red box -> Close session
+  1. Log in as the cashier (or admin) -> Session page -> red box -> Close session
   2. Enter the counted cash (258.00 = exact, 255.00 = short 3.00) -> Print slip
-  3. Log in as cashier -> Start session with today's float -> billing works
+  3. Start session with today's float -> billing works
   4. Admin: Reports -> Daily closing -> ${formatDubai(yStart, "dd MMM")} shows the late-closed session
 Run "npm run demo:forgot-close" again to reset.
 ===================================================================

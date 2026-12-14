@@ -90,7 +90,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   const store = usePosStore();
   const chargeTaxRate = settings?.defaultTaxRate ?? 5;
   const totals = store.getTotals(chargeTaxRate);
-  const { state: shiftState, shift } = useCurrentShift();
+  const { state: shiftState, shift, error: shiftError } = useCurrentShift();
   const [startSessionOpen, setStartSessionOpen] = useState(false);
   // New bills need today's open session; editing a saved bill does not
   const sessionBlock =
@@ -746,7 +746,12 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
 
       {/* Totals + actions — compact sticky footer */}
       <div className="shrink-0 border-t px-2.5 py-2 space-y-1.5 bg-muted/40">
-        <SessionBar shift={shift} state={shiftState} onStart={() => setStartSessionOpen(true)} isAdmin={isAdmin} />
+        <SessionBar
+          shift={shift}
+          state={shiftState}
+          error={shiftError}
+          onStart={() => setStartSessionOpen(true)}
+        />
         <StartSessionDialog
           open={startSessionOpen}
           onOpenChange={setStartSessionOpen}

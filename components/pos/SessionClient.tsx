@@ -23,7 +23,7 @@ type ShiftRow = Awaited<ReturnType<typeof listShiftsAction>>[number];
 
 /** Session page: start / cash in-out / close with a cash count; admin sees past sessions. */
 export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
-  const { state, shift } = useCurrentShift();
+  const { state, shift, error: shiftError } = useCurrentShift();
   const [report, setReport] = useState<ShiftReportData | null>(null);
   const [justClosed, setJustClosed] = useState<ShiftReportData | null>(null);
   const [startOpen, setStartOpen] = useState(false);
@@ -83,6 +83,13 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
         </div>
       )}
 
+      {shiftError && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          Could not load the session status — refresh the page. If it keeps happening, check the internet
+          connection.
+        </div>
+      )}
+
       {state && !shift && (
         <div className="rounded-xl border p-4 space-y-3">
           <div className="font-semibold">No session open</div>
@@ -104,9 +111,8 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
               </div>
               {!shift.isToday && (
                 <div className="text-sm text-red-800">
-                  {isAdmin
-                    ? "This session is from an earlier business day. Count the cash and close it, then start today's session."
-                    : "This session is from an earlier business day. Ask the admin to count the cash and close it."}
+                  This session is from an earlier business day. Count the cash and close it, then start today&apos;s
+                  session.
                 </div>
               )}
             </div>
@@ -122,13 +128,9 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
                   Print (X report)
                 </Button>
               )}
-              {isAdmin ? (
-                <Button className="h-10 bg-red-700 hover:bg-red-800" onClick={() => setCloseOpen(true)}>
-                  Close session
-                </Button>
-              ) : (
-                <span className="self-center text-xs text-muted-foreground">Only the admin can close the session</span>
-              )}
+              <Button className="h-10 bg-red-700 hover:bg-red-800" onClick={() => setCloseOpen(true)}>
+                Close session
+              </Button>
             </div>
           </div>
           {report && <ShiftReportView r={report} />}
