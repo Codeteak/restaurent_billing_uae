@@ -18,7 +18,8 @@ import {
   syncCatalogFromServer,
 } from "@/lib/catalog/memory";
 import { previewUnitPrice } from "@/lib/tax/vat";
-import { canonicalCategory, cleanCategory } from "@/lib/products/category";
+import { cleanCategory } from "@/lib/products/category";
+import { CategoryPicker, type CategoryOption } from "@/components/pos/CategoryPicker";
 import type { PosProduct, ShopSettingsDTO } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -74,16 +75,18 @@ export function ProductsClient() {
   const [pending, start] = useTransition();
   const [modifiersOpen, setModifiersOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
-  /** Existing categories (one spelling each) for the category suggestions. */
-  const categories = useMemo(() => {
-    const seen = new Map<string, string>();
+  /** Existing categories (one spelling each, with product counts) for the category picker. */
+  const categories = useMemo<CategoryOption[]>(() => {
+    const seen = new Map<string, CategoryOption>();
     for (const p of allProducts) {
       const k = cleanCategory(p.category).toLocaleLowerCase("en");
-      if (k && !seen.has(k)) seen.set(k, p.category);
+      if (!k) continue;
+      const hit = seen.get(k);
+      if (hit) hit.count += 1;
+      else seen.set(k, { name: p.category, count: 1 });
     }
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [allProducts]);
-  const categoryWillBe = canonicalCategory(form.category, categories);
 
   const refreshFromDexie = useCallback(async () => {
     const list = await loadAdminCatalogFromDexie();
@@ -456,7 +459,13 @@ export function ProductsClient() {
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain">
+        <DialogContent
+          className="max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain"
+          onEscapeKeyDown={(e) => {
+            // Esc in an open category list closes the list, not the whole form
+            if ((e.target as HTMLElement | null)?.getAttribute?.("aria-expanded") === "true") e.preventDefault();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{form.sku ? "Edit / Upsert Product" : "New Product"}</DialogTitle>
           </DialogHeader>
@@ -488,28 +497,12 @@ export function ProductsClient() {
             </div>
             <div className="grid gap-1">
               <Label htmlFor="product-category">Category</Label>
-              <Input
+              <CategoryPicker
                 id="product-category"
-                className="h-11"
-                list="product-categories"
-                placeholder="Pick or type a category"
-                autoComplete="off"
                 value={form.category}
-                onChange={(e) => setForm({ ...form, category: e.target.value })}
+                categories={categories}
+                onChange={(category) => setForm((f) => ({ ...f, category }))}
               />
-              <datalist id="product-categories">
-                {categories.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
-              {categoryWillBe && categoryWillBe !== form.category.trim() && (
-                <p className="text-xs text-muted-foreground">
-                  Will be saved in the existing category &ldquo;{categoryWillBe}&rdquo;
-                </p>
-              )}
-              {cleanCategory(form.category) && !categories.includes(categoryWillBe) && (
-                <p className="text-xs text-amber-700">New category &ldquo;{categoryWillBe}&rdquo;</p>
-              )}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="grid gap-1">
