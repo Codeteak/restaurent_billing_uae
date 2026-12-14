@@ -87,6 +87,8 @@ export interface SessionUser {
   role: Role;
 }
 
+export type DiscountType = "PERCENT" | "AMOUNT";
+
 export interface OrderItemDTO {
   id: string;
   productId?: string | null;
@@ -104,6 +106,9 @@ export interface OrderItemDTO {
   lineBaseExclTax: string;
   lineTax: string;
   lineTotal: string;
+  /** This line's share of the bill discount (VAT-incl.) and its VAT; line amounts are after it. */
+  discount?: string;
+  discountTax?: string;
   /** Add-on snapshot (unitPrice includes them). */
   modifiers?: LineModifier[];
 }
@@ -120,6 +125,7 @@ export interface OrderListDTO {
   packagingGross: string;
   extraChargeGross: string;
   extraChargeLabel?: string | null;
+  discountGross?: string;
   totalTax: string;
   grandTotal: string;
   createdAt: string;
@@ -143,6 +149,12 @@ export interface OrderDTO {
   extraChargeLabel?: string | null;
   extraChargeBaseExclTax: string;
   extraChargeTax: string;
+  /** Bill discount (admin only): what was typed and the amounts taken off the items. */
+  discountType?: DiscountType | null;
+  discountValue?: string;
+  discountGross?: string;
+  discountBaseExclTax?: string;
+  discountTax?: string;
   subtotalExclTax: string;
   totalTax: string;
   grandTotal: string;

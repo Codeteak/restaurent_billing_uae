@@ -376,6 +376,26 @@ const cartItems = z
   .min(1)
   .max(MAX_CART_LINES, `A bill can have at most ${MAX_CART_LINES} lines — split the order`);
 
+/**
+ * Bill discount (admin only — enforced in the order actions). PERCENT: 0–100 with
+ * up to 2 decimals; AMOUNT: AED off the items. null / missing = no discount.
+ */
+export const billDiscountSchema = z
+  .object({
+    type: z.enum(["PERCENT", "AMOUNT"]),
+    value: z.coerce.number().finite().min(0, "Discount cannot be negative"),
+  })
+  .superRefine((d, ctx) => {
+    if (d.type === "PERCENT" && d.value > 100) {
+      ctx.addIssue({ code: "custom", message: "Discount cannot be more than 100%", path: ["value"] });
+    }
+    if (d.type === "AMOUNT" && d.value > 1_000_000) {
+      ctx.addIssue({ code: "custom", message: "Discount amount is too large", path: ["value"] });
+    }
+  })
+  .nullable()
+  .optional();
+
 export const createOrderSchema = z.object({
   /** One id per checkout attempt — a retry returns the already-saved bill. */
   clientRequestId: z.string().min(8).max(64).optional().nullable(),
@@ -386,6 +406,7 @@ export const createOrderSchema = z.object({
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
+  discount: billDiscountSchema,
   items: cartItems,
 });
 
@@ -398,6 +419,7 @@ export const editOrderSchema = z.object({
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
+  discount: billDiscountSchema,
   items: cartItems,
 });
 

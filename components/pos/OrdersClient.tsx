@@ -64,6 +64,7 @@ function summaryToPartialOrder(row: OrderListDTO): OrderDTO {
     extraChargeLabel: row.extraChargeLabel,
     extraChargeBaseExclTax: "0.00",
     extraChargeTax: "0.00",
+    discountGross: row.discountGross ?? "0.00",
     subtotalExclTax: "0.00",
     totalTax: row.totalTax,
     grandTotal: row.grandTotal,
@@ -630,13 +631,25 @@ export function OrdersClient() {
                               </div>
                             ) : null}
                           </div>
-                          <div>{formatCurrency(Number(i.lineTotal))}</div>
+                          {/* Normal price; the bill discount is one line below */}
+                          <div>{formatCurrency(Number(i.lineTotal) + Number(i.discount || 0))}</div>
                         </div>
                       ))}
                       {!detailLoading && selected.items.length === 0 && (
                         <div className="p-3 text-muted-foreground text-center">No line items</div>
                       )}
                     </div>
+                    {Number(selected.discountGross || 0) > 0 && (
+                      <div className="flex justify-between text-emerald-800">
+                        <span>
+                          {selected.discountType === "PERCENT"
+                            ? `Discount ${Number(selected.discountValue)}%`
+                            : "Discount"}{" "}
+                          <span className="text-xs text-muted-foreground">(on items)</span>
+                        </span>
+                        <span>−{formatCurrency(Number(selected.discountGross))}</span>
+                      </div>
+                    )}
                     {Number(selected.packagingGross) > 0 && (
                       <div className="flex justify-between">
                         <span>Packaging</span>
@@ -707,6 +720,9 @@ export function OrdersClient() {
                       packagingChargeAed: Number(selected.packagingGross) || 0,
                       extraChargeAed: Number(selected.extraChargeGross) || 0,
                       extraChargeLabel: selected.extraChargeLabel,
+                      discount: selected.discountType
+                        ? { type: selected.discountType, value: Number(selected.discountValue) || 0 }
+                        : null,
                       lines: selected.items.map((i) => ({
                         key: i.id,
                         productId: i.productId || i.sku,
@@ -908,6 +924,12 @@ export function OrdersClient() {
               Partial returns keep fees on the original bill. No receipt prints until you
               choose Print Return Receipt.
             </p>
+            {Number(selected?.discountGross || 0) > 0 && (
+              <p className="text-xs text-emerald-800">
+                This bill had a discount — each item refunds what the customer actually paid
+                for it (price minus its share of the discount).
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button

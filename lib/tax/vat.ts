@@ -165,6 +165,104 @@ export function sumOrderTaxWithCharges(
   };
 }
 
+// ─── Bill discount (admin only) ─────────────────────────────────────────────
+//
+// A discount given at the time of sale lowers the taxable value (FTA), so it is
+// spread over the item lines and each line's net + VAT is reduced. Packaging and
+// the extra charge are never discounted. Stored line totals are AFTER discount,
+// so returns (proportional to the stored line) refund exactly what was paid and
+// item / product reports add up to the bill totals.
+
+export type BillDiscountType = "PERCENT" | "AMOUNT";
+export type BillDiscount = { type: BillDiscountType; value: number };
+
+export type DiscountedTaxLine = TaxLineResult & {
+  /** VAT-inclusive discount taken off this line (fils). */
+  discountFils: number;
+  /** VAT part of that discount (fils). */
+  discountTaxFils: number;
+};
+
+export type DiscountSplit = { grossFils: number; baseFils: number; taxFils: number };
+
+/** Active discount, or null when there is none (0 / empty / not a number). */
+export function normalizeBillDiscount(d: Partial<BillDiscount> | null | undefined): BillDiscount | null {
+  if (!d || (d.type !== "PERCENT" && d.type !== "AMOUNT")) return null;
+  const value = Number(d.value);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return { type: d.type, value: d.type === "PERCENT" ? Math.min(100, Math.round(value * 100) / 100) : roundAed(value) };
+}
+
+/** VAT-inclusive discount (fils) on an items total; never more than the items total. */
+export function billDiscountFils(itemsGrossFils: number, discount: BillDiscount | null | undefined): number {
+  const d = normalizeBillDiscount(discount);
+  if (!d || itemsGrossFils <= 0) return 0;
+  if (d.type === "PERCENT") {
+    const bp = Math.round(d.value * 100); // 12.5% → 1250
+    return Math.min(itemsGrossFils, divHalfUp(itemsGrossFils * bp, 10_000));
+  }
+  return Math.min(itemsGrossFils, toFils(d.value));
+}
+
+/**
+ * Spread `discountFils` over the lines in proportion to each line total
+ * (largest remainder, so the shares add up to the discount exactly), then
+ * take the VAT part off each line. Every line keeps base + VAT === total.
+ */
+export function allocateBillDiscount(lines: TaxLineResult[], discountFils: number): DiscountedTaxLine[] {
+  const totalGross = lines.reduce((s, l) => s + Math.max(0, l.lineTotalFils), 0);
+  const D = Math.max(0, Math.min(Math.floor(discountFils), totalGross));
+  if (D === 0 || totalGross === 0) {
+    return lines.map((l) => ({ ...l, discountFils: 0, discountTaxFils: 0 }));
+  }
+  // BigInt: discount × line total can pass 2^53 on a very large bill
+  const G = BigInt(totalGross);
+  const shares = lines.map((l, idx) => {
+    const num = BigInt(D) * BigInt(Math.max(0, l.lineTotalFils));
+    return { idx, share: Number(num / G), rem: num % G };
+  });
+  let left = D - shares.reduce((s, x) => s + x.share, 0);
+  const byRemainder = [...shares].sort((a, b) => (a.rem === b.rem ? a.idx - b.idx : a.rem > b.rem ? -1 : 1));
+  for (const s of byRemainder) {
+    if (left <= 0) break;
+    s.share += 1;
+    left -= 1;
+  }
+
+  return lines.map((l, idx) => {
+    const share = shares[idx]!.share;
+    if (share <= 0) return { ...l, discountFils: 0, discountTaxFils: 0 };
+    let discountTax: number;
+    if (share >= l.lineTotalFils) {
+      discountTax = l.lineTaxFils; // whole line free: no VAT left on it
+    } else {
+      discountTax = Math.min(l.lineTaxFils, vatFromInclusiveGrossFils(share, l.taxRate));
+      // never take more net off than the line has (1-fil rounding on near-free lines)
+      if (share - discountTax > l.lineBaseExclTaxFils) discountTax = share - l.lineBaseExclTaxFils;
+    }
+    return {
+      ...l,
+      lineTotalFils: l.lineTotalFils - share,
+      lineTaxFils: l.lineTaxFils - discountTax,
+      lineBaseExclTaxFils: l.lineBaseExclTaxFils - (share - discountTax),
+      discountFils: share,
+      discountTaxFils: discountTax,
+    };
+  });
+}
+
+/** Lines after the bill discount + the discount split (gross / net / VAT). */
+export function applyBillDiscount(
+  lines: TaxLineResult[],
+  discount: BillDiscount | null | undefined
+): { lines: DiscountedTaxLine[]; discount: DiscountSplit } {
+  const itemsGross = lines.reduce((s, l) => s + l.lineTotalFils, 0);
+  const out = allocateBillDiscount(lines, billDiscountFils(itemsGross, discount));
+  const grossFils = out.reduce((s, l) => s + l.discountFils, 0);
+  const taxFils = out.reduce((s, l) => s + l.discountTaxFils, 0);
+  return { lines: out, discount: { grossFils, taxFils, baseFils: grossFils - taxFils } };
+}
+
 /** Assert invoice identity: subtotal + tax === grand (exact fils). */
 export function totalsReconcile(totals: OrderTaxTotals): boolean {
   return totals.subtotalExclTaxFils + totals.totalTaxFils === totals.grandTotalFils;

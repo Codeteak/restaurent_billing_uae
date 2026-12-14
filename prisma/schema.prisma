@@ -20,6 +20,11 @@ enum PaymentMethod {
   CASH
 }
 
+enum DiscountType {
+  PERCENT
+  AMOUNT
+}
+
 enum OrderStatus {
   COMPLETED
   EDITED
@@ -46,6 +51,7 @@ enum AuditAction {
   ORDER_EDIT
   ORDER_VOID
   ORDER_RETURN
+  ORDER_DISCOUNT
   PRODUCT_CREATE
   PRODUCT_UPDATE
   PRODUCT_BULK_UPSERT
@@ -74,17 +80,17 @@ model User {
 }
 
 model ShopSettings {
-  id              String     @id @default("default")
-  shopName        String     @default("Yaadro Kitchen")
-  shopNameAr      String     @default("مطبخ يادرو")
-  address         String     @default("Dubai, United Arab Emirates")
-  phone           String     @default("+971500000000")
-  trn             String     @default("")
-  defaultTaxRate  Decimal    @default(5.00) @db.Decimal(5, 2)
-  currency        String     @default("AED")
-  paperWidth      PaperWidth @default(MM_80)
-  printMode       PrintMode  @default(SYSTEM)
-  updatedAt       DateTime   @updatedAt
+  id             String     @id @default("default")
+  shopName       String     @default("Yaadro Kitchen")
+  shopNameAr     String     @default("مطبخ يادرو")
+  address        String     @default("Dubai, United Arab Emirates")
+  phone          String     @default("+971500000000")
+  trn            String     @default("")
+  defaultTaxRate Decimal    @default(5.00) @db.Decimal(5, 2)
+  currency       String     @default("AED")
+  paperWidth     PaperWidth @default(MM_80)
+  printMode      PrintMode  @default(SYSTEM)
+  updatedAt      DateTime   @updatedAt
 }
 
 model Product {
@@ -113,65 +119,97 @@ model Product {
  * Priced per unit of the line they are attached to, taxed like that product.
  */
 model Modifier {
-  id          String   @id @default(cuid())
-  code        String   @unique
-  name        String
-  nameAlt     String?
-  /** Display group in the POS picker, e.g. "Add-ons", "Meal drink". */
-  groupName   String   @default("Add-ons")
-  price       Decimal  @db.Decimal(10, 2)
-  /** Product categories this applies to. Empty categories AND productSkus = every item. */
-  categories  String[]
-  /** Specific items (SKU) this applies to, in addition to the categories, e.g. only Loaded Chips. */
-  productSkus String[] @default([])
-  /** A choice from this group must be made before the line can be billed (e.g. which chips). */
-  required    Boolean  @default(false)
-  /** Max per unit of the line (e.g. 3 extra patties). */
-  maxQty      Int      @default(1)
-  /** Only one option of this group may be picked per line. */
-  exclusive   Boolean  @default(false)
-  /** Only allowed when the modifier with this code is also on the line. */
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  nameAlt      String?
+  /**
+   * Display group in the POS picker, e.g. "Add-ons", "Meal drink".
+   */
+  groupName    String   @default("Add-ons")
+  price        Decimal  @db.Decimal(10, 2)
+  /**
+   * Product categories this applies to. Empty categories AND productSkus = every item.
+   */
+  categories   String[]
+  /**
+   * Specific items (SKU) this applies to, in addition to the categories, e.g. only Loaded Chips.
+   */
+  productSkus  String[] @default([])
+  /**
+   * A choice from this group must be made before the line can be billed (e.g. which chips).
+   */
+  required     Boolean  @default(false)
+  /**
+   * Max per unit of the line (e.g. 3 extra patties).
+   */
+  maxQty       Int      @default(1)
+  /**
+   * Only one option of this group may be picked per line.
+   */
+  exclusive    Boolean  @default(false)
+  /**
+   * Only allowed when the modifier with this code is also on the line.
+   */
   requiresCode String?
-  sortOrder   Int      @default(0)
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([isActive, sortOrder])
 }
 
 model Order {
-  id               String        @id @default(cuid())
-  orderNumber      String        @unique
-  tokenNumber      Int
-  status           OrderStatus   @default(COMPLETED)
-  paymentMethod    PaymentMethod @default(CARD)
-  customerName     String?
-  customerPhone    String?
-  kitchenNotes     String?
-  /** VAT-inclusive packaging fee (AED). 0 = none. */
-  packagingGross         Decimal @default(0) @db.Decimal(12, 2)
-  packagingBaseExclTax   Decimal @default(0) @db.Decimal(12, 2)
-  packagingTax           Decimal @default(0) @db.Decimal(12, 2)
-  /** VAT-inclusive extra fee (AED). 0 = none. */
-  extraChargeGross       Decimal @default(0) @db.Decimal(12, 2)
+  id                     String        @id @default(cuid())
+  orderNumber            String        @unique
+  tokenNumber            Int
+  status                 OrderStatus   @default(COMPLETED)
+  paymentMethod          PaymentMethod @default(CARD)
+  customerName           String?
+  customerPhone          String?
+  kitchenNotes           String?
+  /**
+   * VAT-inclusive packaging fee (AED). 0 = none.
+   */
+  packagingGross         Decimal       @default(0) @db.Decimal(12, 2)
+  packagingBaseExclTax   Decimal       @default(0) @db.Decimal(12, 2)
+  packagingTax           Decimal       @default(0) @db.Decimal(12, 2)
+  /**
+   * VAT-inclusive extra fee (AED). 0 = none.
+   */
+  extraChargeGross       Decimal       @default(0) @db.Decimal(12, 2)
   extraChargeLabel       String?
-  extraChargeBaseExclTax Decimal @default(0) @db.Decimal(12, 2)
-  extraChargeTax         Decimal @default(0) @db.Decimal(12, 2)
-  subtotalExclTax  Decimal       @db.Decimal(12, 2)
-  totalTax         Decimal       @db.Decimal(12, 2)
-  grandTotal       Decimal       @db.Decimal(12, 2)
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
-  createdById      String
-  updatedById      String?
-  /** Client checkout attempt id — a retried create returns the same order instead of a duplicate. */
-  clientRequestId  String?       @unique
+  extraChargeBaseExclTax Decimal       @default(0) @db.Decimal(12, 2)
+  extraChargeTax         Decimal       @default(0) @db.Decimal(12, 2)
+  /**
+   * Bill discount (admin only), on items — never on packaging / extra charge.
+   * discountValue is what was typed (10 = 10% or AED 10); gross/base/tax are the
+   * amounts taken off. Item lines are stored AFTER their share of the discount.
+   */
+  discountType           DiscountType?
+  discountValue          Decimal       @default(0) @db.Decimal(12, 2)
+  discountGross          Decimal       @default(0) @db.Decimal(12, 2)
+  discountBaseExclTax    Decimal       @default(0) @db.Decimal(12, 2)
+  discountTax            Decimal       @default(0) @db.Decimal(12, 2)
+  subtotalExclTax        Decimal       @db.Decimal(12, 2)
+  totalTax               Decimal       @db.Decimal(12, 2)
+  grandTotal             Decimal       @db.Decimal(12, 2)
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  createdById            String
+  updatedById            String?
+  /**
+   * Client checkout attempt id — a retried create returns the same order instead of a duplicate.
+   */
+  clientRequestId        String?       @unique
 
   createdBy User        @relation("OrderCreatedBy", fields: [createdById], references: [id])
   updatedBy User?       @relation("OrderUpdatedBy", fields: [updatedById], references: [id])
   items     OrderItem[]
   returns   Return[]
+  // orderNumber is @unique — indexed automatically
+  // Partial covering index for non-void list queries lives in SQL migration
 
   // Keyset list pagination (createdAt DESC, id DESC)
   @@index([createdAt(sort: Desc), id(sort: Desc)])
@@ -180,8 +218,6 @@ model Order {
   @@index([paymentMethod, createdAt(sort: Desc)])
   // Prefix / exact search
   @@index([customerPhone])
-  // orderNumber is @unique — indexed automatically
-  // Partial covering index for non-void list queries lives in SQL migration
 }
 
 model OrderItem {
@@ -199,6 +235,11 @@ model OrderItem {
   lineTax         Decimal @db.Decimal(12, 2)
   lineTotal       Decimal @db.Decimal(12, 2)
   /**
+   * This line's share of the bill discount (VAT-incl.) and its VAT; line amounts are after it.
+   */
+  discount        Decimal @default(0) @db.Decimal(12, 2)
+  discountTax     Decimal @default(0) @db.Decimal(12, 2)
+  /**
    * Add-on snapshot [{ id, code, name, price, qty }] (price per unit, same VAT
    * treatment as the product). unitPrice already includes Σ price × qty.
    */
@@ -212,21 +253,27 @@ model OrderItem {
 }
 
 model Return {
-  id              String   @id @default(cuid())
-  orderId         String
-  returnReason    String
-  /** Negative refund amounts when full return also refunds fees (else 0). */
-  packagingGross         Decimal @default(0) @db.Decimal(12, 2)
-  packagingBaseExclTax   Decimal @default(0) @db.Decimal(12, 2)
-  packagingTax           Decimal @default(0) @db.Decimal(12, 2)
-  extraChargeGross       Decimal @default(0) @db.Decimal(12, 2)
-  extraChargeBaseExclTax Decimal @default(0) @db.Decimal(12, 2)
-  extraChargeTax         Decimal @default(0) @db.Decimal(12, 2)
-  subtotalExclTax Decimal  @db.Decimal(12, 2)
-  totalTax        Decimal  @db.Decimal(12, 2)
-  grandTotal      Decimal  @db.Decimal(12, 2)
-  createdAt       DateTime @default(now())
-  createdById     String
+  id                     String   @id @default(cuid())
+  orderId                String
+  returnReason           String
+  /**
+   * Negative refund amounts when full return also refunds fees (else 0).
+   */
+  packagingGross         Decimal  @default(0) @db.Decimal(12, 2)
+  packagingBaseExclTax   Decimal  @default(0) @db.Decimal(12, 2)
+  packagingTax           Decimal  @default(0) @db.Decimal(12, 2)
+  extraChargeGross       Decimal  @default(0) @db.Decimal(12, 2)
+  extraChargeBaseExclTax Decimal  @default(0) @db.Decimal(12, 2)
+  extraChargeTax         Decimal  @default(0) @db.Decimal(12, 2)
+  /**
+   * Discount share on the returned lines (≤ 0); the refund is already after it.
+   */
+  discountGross          Decimal  @default(0) @db.Decimal(12, 2)
+  subtotalExclTax        Decimal  @db.Decimal(12, 2)
+  totalTax               Decimal  @db.Decimal(12, 2)
+  grandTotal             Decimal  @db.Decimal(12, 2)
+  createdAt              DateTime @default(now())
+  createdById            String
 
   order     Order        @relation(fields: [orderId], references: [id])
   createdBy User         @relation(fields: [createdById], references: [id])
@@ -246,6 +293,11 @@ model ReturnItem {
   lineBaseExclTax Decimal @db.Decimal(12, 2)
   lineTax         Decimal @db.Decimal(12, 2)
   lineTotal       Decimal @db.Decimal(12, 2)
+  /**
+   * Discount share on these units (≤ 0); lineTotal is already after it.
+   */
+  discount        Decimal @default(0) @db.Decimal(12, 2)
+  discountTax     Decimal @default(0) @db.Decimal(12, 2)
 
   return Return @relation(fields: [returnId], references: [id], onDelete: Cascade)
 
@@ -282,21 +334,26 @@ model OrderCounter {
  * Amounts are integer fils (1 AED = 100 fils) to avoid float drift.
  */
 model DailySalesSummary {
-  dateKey             String   @id
-  totalOrders         Int      @default(0)
-  cardOrders          Int      @default(0)
-  cashOrders          Int      @default(0)
-  grossSalesFils      Int      @default(0)
-  netSalesFils        Int      @default(0)
-  totalVatFils        Int      @default(0)
-  cardSalesFils       Int      @default(0)
-  cashSalesFils       Int      @default(0)
-  returnsCount        Int      @default(0)
-  returnsTotalFils    Int      @default(0)
-  returnsVatFils      Int      @default(0)
-  packagingGrossFils  Int      @default(0)
-  packagingVatFils    Int      @default(0)
-  extraGrossFils      Int      @default(0)
-  extraVatFils        Int      @default(0)
-  updatedAt           DateTime @updatedAt
+  dateKey            String   @id
+  totalOrders        Int      @default(0)
+  cardOrders         Int      @default(0)
+  cashOrders         Int      @default(0)
+  grossSalesFils     Int      @default(0)
+  netSalesFils       Int      @default(0)
+  totalVatFils       Int      @default(0)
+  cardSalesFils      Int      @default(0)
+  cashSalesFils      Int      @default(0)
+  returnsCount       Int      @default(0)
+  returnsTotalFils   Int      @default(0)
+  returnsVatFils     Int      @default(0)
+  packagingGrossFils Int      @default(0)
+  packagingVatFils   Int      @default(0)
+  extraGrossFils     Int      @default(0)
+  extraVatFils       Int      @default(0)
+  /**
+   * Discounts given on bills sold that day (VAT-incl.), and how many bills had one.
+   */
+  discountFils       Int      @default(0)
+  discountOrders     Int      @default(0)
+  updatedAt          DateTime @updatedAt
 }

@@ -12,12 +12,15 @@ import {
 } from "@/lib/validation";
 import { sanitizeMultiline, sanitizeText } from "@/lib/sanitize";
 import {
+  applyBillDiscount,
   calcLineTax,
   fromFils,
+  normalizeBillDiscount,
   proportionalReturnFromSnapshot,
   sumOrderTaxWithCharges,
   toFils,
   totalsReconcile,
+  type BillDiscount,
 } from "@/lib/tax/vat";
 import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
 import {
@@ -61,6 +64,8 @@ type OrderItemRow = {
   lineBaseExclTax: Prisma.Decimal;
   lineTax: Prisma.Decimal;
   lineTotal: Prisma.Decimal;
+  discount?: Prisma.Decimal;
+  discountTax?: Prisma.Decimal;
   modifiers?: Prisma.JsonValue | null;
 };
 
@@ -91,6 +96,11 @@ function mapOrder(
     extraChargeLabel: string | null;
     extraChargeBaseExclTax: Prisma.Decimal;
     extraChargeTax: Prisma.Decimal;
+    discountType?: BillDiscount["type"] | null;
+    discountValue?: Prisma.Decimal;
+    discountGross?: Prisma.Decimal;
+    discountBaseExclTax?: Prisma.Decimal;
+    discountTax?: Prisma.Decimal;
     subtotalExclTax: Prisma.Decimal;
     totalTax: Prisma.Decimal;
     grandTotal: Prisma.Decimal;
@@ -117,6 +127,11 @@ function mapOrder(
     extraChargeLabel: order.extraChargeLabel,
     extraChargeBaseExclTax: decimalToString(order.extraChargeBaseExclTax),
     extraChargeTax: decimalToString(order.extraChargeTax),
+    discountType: order.discountType ?? null,
+    discountValue: decimalToString(order.discountValue ?? 0),
+    discountGross: decimalToString(order.discountGross ?? 0),
+    discountBaseExclTax: decimalToString(order.discountBaseExclTax ?? 0),
+    discountTax: decimalToString(order.discountTax ?? 0),
     subtotalExclTax: decimalToString(order.subtotalExclTax),
     totalTax: decimalToString(order.totalTax),
     grandTotal: decimalToString(order.grandTotal),
@@ -140,6 +155,8 @@ function mapOrder(
         lineBaseExclTax: decimalToString(i.lineBaseExclTax),
         lineTax: decimalToString(i.lineTax),
         lineTotal: decimalToString(i.lineTotal),
+        discount: decimalToString(i.discount ?? 0),
+        discountTax: decimalToString(i.discountTax ?? 0),
         modifiers: parseModifierSnapshot(i.modifiers),
       };
     }),
@@ -169,9 +186,11 @@ function buildOrderTotals(
     extraChargeAed: number;
     extraChargeLabel?: string | null;
     chargeTaxRate: number;
-  }
+  },
+  /** Admin bill discount on the items (never on packaging / extra charge). */
+  discountInput?: BillDiscount | null
 ) {
-  const taxLines = items.map((item) =>
+  const plainLines = items.map((item) =>
     calcLineTax({
       unitPriceAed: item.unitPrice,
       qty: item.qty,
@@ -179,6 +198,8 @@ function buildOrderTotals(
       taxInclusive: item.taxInclusive,
     })
   );
+  const discount = normalizeBillDiscount(discountInput);
+  const { lines: taxLines, discount: discountSplit } = applyBillDiscount(plainLines, discount);
   const packagingChargeAed = Math.max(0, Number(charges.packagingChargeAed) || 0);
   const extraChargeAed = Math.max(0, Number(charges.extraChargeAed) || 0);
   const totals = sumOrderTaxWithCharges(taxLines, {
@@ -203,6 +224,8 @@ function buildOrderTotals(
       lineBaseExclTax: filsToDecimal(t.lineBaseExclTaxFils),
       lineTax: filsToDecimal(t.lineTaxFils),
       lineTotal: filsToDecimal(t.lineTotalFils),
+      discount: filsToDecimal(t.discountFils),
+      discountTax: filsToDecimal(t.discountTaxFils),
       modifiers: item.modifiers?.length
         ? (item.modifiers as unknown as Prisma.InputJsonValue)
         : Prisma.DbNull,
@@ -217,6 +240,12 @@ function buildOrderTotals(
     extraChargeLabel: normalizeExtraLabel(charges.extraChargeLabel, extraChargeAed),
     extraChargeBaseExclTax: filsToDecimal(totals.extra.baseFils),
     extraChargeTax: filsToDecimal(totals.extra.taxFils),
+    itemsGrossBeforeDiscountFils: plainLines.reduce((s, l) => s + l.lineTotalFils, 0),
+    discountType: discountSplit.grossFils > 0 ? discount!.type : null,
+    discountValue: new Prisma.Decimal(discountSplit.grossFils > 0 ? discount!.value.toFixed(2) : "0.00"),
+    discountGross: filsToDecimal(discountSplit.grossFils),
+    discountBaseExclTax: filsToDecimal(discountSplit.baseFils),
+    discountTax: filsToDecimal(discountSplit.taxFils),
     subtotalExclTax: filsToDecimal(totals.subtotalExclTaxFils),
     totalTax: filsToDecimal(totals.totalTaxFils),
     grandTotal: filsToDecimal(totals.grandTotalFils),
@@ -225,6 +254,64 @@ function buildOrderTotals(
 
 const BILL_TOO_LARGE = "Bill total exceeds AED 1,000,000 — split the order";
 const billTooLarge = (grandTotal: Prisma.Decimal) => toFils(Number(grandTotal)) > MAX_BILL_FILS;
+
+const DISCOUNT_ADMIN_ONLY = "Only the shop admin can give a discount";
+const DISCOUNT_CHANGE_ADMIN_ONLY = "Only the shop admin can change the discount on this bill";
+
+/** An AED discount bigger than the items is a typing mistake — refuse instead of a free bill. */
+function discountTooLarge(discount: BillDiscount | null, itemsGrossFils: number): string | null {
+  if (discount?.type !== "AMOUNT" || toFils(discount.value) <= itemsGrossFils) return null;
+  return `Discount AED ${discount.value.toFixed(2)} is more than the items total AED ${fromFils(itemsGrossFils).toFixed(2)}`;
+}
+
+function sameDiscount(a: BillDiscount | null, b: BillDiscount | null): boolean {
+  if (!a || !b) return !a && !b;
+  return a.type === b.type && toFils(a.value) === toFils(b.value);
+}
+
+function storedDiscount(order: {
+  discountType: BillDiscount["type"] | null;
+  discountValue: Prisma.Decimal;
+}): BillDiscount | null {
+  return order.discountType
+    ? normalizeBillDiscount({ type: order.discountType, value: decimalToNumber(order.discountValue) })
+    : null;
+}
+
+/** Activity-log view of a bill's discount (null when none). */
+function auditDiscount(order: {
+  discountType: BillDiscount["type"] | null;
+  discountValue: Prisma.Decimal;
+  discountGross: Prisma.Decimal;
+}) {
+  if (!order.discountType || toFils(decimalToNumber(order.discountGross)) <= 0) return null;
+  return {
+    type: order.discountType,
+    value: decimalToString(order.discountValue),
+    amount: decimalToString(order.discountGross),
+  };
+}
+
+/** Order columns written from buildOrderTotals (create + edit). */
+function orderMoneyData(built: ReturnType<typeof buildOrderTotals>) {
+  return {
+    packagingGross: built.packagingGross,
+    packagingBaseExclTax: built.packagingBaseExclTax,
+    packagingTax: built.packagingTax,
+    extraChargeGross: built.extraChargeGross,
+    extraChargeLabel: built.extraChargeLabel,
+    extraChargeBaseExclTax: built.extraChargeBaseExclTax,
+    extraChargeTax: built.extraChargeTax,
+    discountType: built.discountType,
+    discountValue: built.discountValue,
+    discountGross: built.discountGross,
+    discountBaseExclTax: built.discountBaseExclTax,
+    discountTax: built.discountTax,
+    subtotalExclTax: built.subtotalExclTax,
+    totalTax: built.totalTax,
+    grandTotal: built.grandTotal,
+  };
+}
 
 type CartLineInput = {
   productId: string;
@@ -477,6 +564,7 @@ function auditItems(
     qty: number;
     unitPrice: Prisma.Decimal;
     lineTotal: Prisma.Decimal;
+    discount?: Prisma.Decimal;
     modifiers: Prisma.JsonValue;
   }>
 ) {
@@ -485,6 +573,7 @@ function auditItems(
     qty: i.qty,
     unitPrice: decimalToString(i.unitPrice),
     lineTotal: decimalToString(i.lineTotal),
+    ...(i.discount && Number(i.discount) > 0 ? { discount: decimalToString(i.discount) } : {}),
     modifiers: parseModifierSnapshot(i.modifiers).map((m) => ({ name: m.name, qty: m.qty })),
   }));
 }
@@ -543,6 +632,9 @@ async function createOrder(input: unknown) {
     return { ok: false as const, error: customer.message || "Customer required" };
   }
 
+  const discount = normalizeBillDiscount(parsed.data.discount ?? null);
+  if (discount && user.role !== "ADMIN") return { ok: false as const, error: DISCOUNT_ADMIN_ONLY };
+
   // Parallel: catalog authorize + cached tax rate (0 ShopSettings DB hit when warm)
   const [authorized, chargeTaxRate] = await Promise.all([
     authorizeCartItems(parsed.data.items),
@@ -550,12 +642,18 @@ async function createOrder(input: unknown) {
   ]);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const built = buildOrderTotals(authorized.items, {
-    packagingChargeAed: parsed.data.packagingChargeAed,
-    extraChargeAed: parsed.data.extraChargeAed,
-    extraChargeLabel: parsed.data.extraChargeLabel,
-    chargeTaxRate,
-  });
+  const built = buildOrderTotals(
+    authorized.items,
+    {
+      packagingChargeAed: parsed.data.packagingChargeAed,
+      extraChargeAed: parsed.data.extraChargeAed,
+      extraChargeLabel: parsed.data.extraChargeLabel,
+      chargeTaxRate,
+    },
+    discount
+  );
+  const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
+  if (tooBig) return { ok: false as const, error: tooBig };
   if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
   // One instant for both the row and its rollup day (no split across Dubai midnight)
   const createdAt = new Date();
@@ -568,6 +666,7 @@ async function createOrder(input: unknown) {
     packagingTax: Number(built.packagingTax),
     extraChargeGross: Number(built.extraChargeGross),
     extraChargeTax: Number(built.extraChargeTax),
+    discountGross: Number(built.discountGross),
   });
 
   let order;
@@ -594,16 +693,7 @@ async function createOrder(input: unknown) {
           kitchenNotes: parsed.data.kitchenNotes
             ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
             : null,
-          packagingGross: built.packagingGross,
-          packagingBaseExclTax: built.packagingBaseExclTax,
-          packagingTax: built.packagingTax,
-          extraChargeGross: built.extraChargeGross,
-          extraChargeLabel: built.extraChargeLabel,
-          extraChargeBaseExclTax: built.extraChargeBaseExclTax,
-          extraChargeTax: built.extraChargeTax,
-          subtotalExclTax: built.subtotalExclTax,
-          totalTax: built.totalTax,
-          grandTotal: built.grandTotal,
+          ...orderMoneyData(built),
           createdById: user.id,
           items: { create: built.rows },
         },
@@ -621,9 +711,33 @@ async function createOrder(input: unknown) {
             tokenNumber: created.tokenNumber,
             grandTotal: String(created.grandTotal),
             paymentMethod: created.paymentMethod,
+            ...(auditDiscount(created) ? { discount: auditDiscount(created) } : {}),
           },
         },
       });
+
+      const given = auditDiscount(created);
+      if (given) {
+        // Own log row so the Activity page can list every discount (bill creates are not listed)
+        await tx.auditLog.create({
+          data: {
+            actorId: user.id,
+            action: "ORDER_DISCOUNT",
+            entityType: "Order",
+            entityId: created.id,
+            afterJson: {
+              orderNumber: created.orderNumber,
+              tokenNumber: created.tokenNumber,
+              discount: given,
+              itemsBeforeDiscount: fromFils(built.itemsGrossBeforeDiscountFils).toFixed(2),
+              grandTotal: decimalToString(created.grandTotal),
+              paymentMethod: created.paymentMethod,
+              customerName: created.customerName,
+              items: auditItems(created.items),
+            },
+          },
+        });
+      }
 
       await applyDailySummaryDelta(tx, dateKey, summaryDelta);
 
@@ -687,18 +801,39 @@ async function editOrder(input: unknown) {
     return { ok: false as const, error: EDIT_WINDOW_ERROR };
   }
 
+  // Admin sets / changes / removes the discount; anyone else keeps the bill's discount as it is
+  // (an AED discount is then capped at the new items total instead of refusing the edit).
+  const previousDiscount = storedDiscount(existing);
+  const requestedDiscount = normalizeBillDiscount(parsed.data.discount ?? null);
+  const isAdmin = user.role === "ADMIN";
+  if (!isAdmin && !sameDiscount(requestedDiscount, previousDiscount)) {
+    return {
+      ok: false as const,
+      error: previousDiscount ? DISCOUNT_CHANGE_ADMIN_ONLY : DISCOUNT_ADMIN_ONLY,
+    };
+  }
+  const discount = isAdmin ? requestedDiscount : previousDiscount;
+
   const [authorized, chargeTaxRate] = await Promise.all([
     authorizeEditCartItems(parsed.data.items, existing.items),
     getDefaultTaxRateCached(),
   ]);
   if (!authorized.ok) return { ok: false as const, error: authorized.error };
 
-  const built = buildOrderTotals(authorized.items, {
-    packagingChargeAed: parsed.data.packagingChargeAed,
-    extraChargeAed: parsed.data.extraChargeAed,
-    extraChargeLabel: parsed.data.extraChargeLabel,
-    chargeTaxRate,
-  });
+  const built = buildOrderTotals(
+    authorized.items,
+    {
+      packagingChargeAed: parsed.data.packagingChargeAed,
+      extraChargeAed: parsed.data.extraChargeAed,
+      extraChargeLabel: parsed.data.extraChargeLabel,
+      chargeTaxRate,
+    },
+    discount
+  );
+  if (isAdmin) {
+    const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
+    if (tooBig) return { ok: false as const, error: tooBig };
+  }
   if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
   const diffs = computeKotDiffs(
     existing.items.map((i) => ({
@@ -720,12 +855,14 @@ async function editOrder(input: unknown) {
     prevPackagingTax: decimalToNumber(existing.packagingTax),
     prevExtraGross: decimalToNumber(existing.extraChargeGross),
     prevExtraTax: decimalToNumber(existing.extraChargeTax),
+    prevDiscountGross: decimalToNumber(existing.discountGross),
     nextGrandTotal: Number(built.grandTotal),
     nextTotalTax: Number(built.totalTax),
     nextPackagingGross: Number(built.packagingGross),
     nextPackagingTax: Number(built.packagingTax),
     nextExtraGross: Number(built.extraChargeGross),
     nextExtraTax: Number(built.extraChargeTax),
+    nextDiscountGross: Number(built.discountGross),
   });
 
   let updated;
@@ -755,16 +892,7 @@ async function editOrder(input: unknown) {
           kitchenNotes: parsed.data.kitchenNotes
             ? sanitizeMultiline(parsed.data.kitchenNotes, 500)
             : null,
-          packagingGross: built.packagingGross,
-          packagingBaseExclTax: built.packagingBaseExclTax,
-          packagingTax: built.packagingTax,
-          extraChargeGross: built.extraChargeGross,
-          extraChargeLabel: built.extraChargeLabel,
-          extraChargeBaseExclTax: built.extraChargeBaseExclTax,
-          extraChargeTax: built.extraChargeTax,
-          subtotalExclTax: built.subtotalExclTax,
-          totalTax: built.totalTax,
-          grandTotal: built.grandTotal,
+          ...orderMoneyData(built),
           updatedById: user.id,
           items: { create: built.rows },
         },
@@ -790,6 +918,7 @@ async function editOrder(input: unknown) {
             kitchenNotes: existing.kitchenNotes,
             packagingGross: decimalToString(existing.packagingGross),
             extraChargeGross: decimalToString(existing.extraChargeGross),
+            discount: auditDiscount(existing),
             subtotalExclTax: decimalToString(existing.subtotalExclTax),
             totalTax: decimalToString(existing.totalTax),
             grandTotal: decimalToString(existing.grandTotal),
@@ -805,6 +934,7 @@ async function editOrder(input: unknown) {
             kitchenNotes: order.kitchenNotes,
             packagingGross: decimalToString(order.packagingGross),
             extraChargeGross: decimalToString(order.extraChargeGross),
+            discount: auditDiscount(order),
             subtotalExclTax: decimalToString(order.subtotalExclTax),
             totalTax: decimalToString(order.totalTax),
             grandTotal: decimalToString(order.grandTotal),
@@ -812,6 +942,32 @@ async function editOrder(input: unknown) {
           },
         },
       });
+
+      const wasDiscount = auditDiscount(existing);
+      const nowDiscount = auditDiscount(order);
+      // Only a real change (added / removed / other % or AED) — not the same 10% on new items
+      if ((wasDiscount?.type ?? null) !== (nowDiscount?.type ?? null) || wasDiscount?.value !== nowDiscount?.value) {
+        await tx.auditLog.create({
+          data: {
+            actorId: user.id,
+            action: "ORDER_DISCOUNT",
+            entityType: "Order",
+            entityId: order.id,
+            beforeJson: { discount: wasDiscount, grandTotal: decimalToString(existing.grandTotal) },
+            afterJson: {
+              orderNumber: order.orderNumber,
+              tokenNumber: order.tokenNumber,
+              onEdit: true,
+              discount: nowDiscount,
+              itemsBeforeDiscount: fromFils(built.itemsGrossBeforeDiscountFils).toFixed(2),
+              grandTotal: decimalToString(order.grandTotal),
+              paymentMethod: order.paymentMethod,
+              customerName: order.customerName,
+              items: auditItems(order.items),
+            },
+          },
+        });
+      }
 
       await applyDailySummaryDelta(tx, dateKey, summaryDelta);
 
@@ -888,6 +1044,7 @@ async function voidOrder(input: unknown) {
         packagingTax: decimalToNumber(locked.packagingTax),
         extraChargeGross: decimalToNumber(locked.extraChargeGross),
         extraChargeTax: decimalToNumber(locked.extraChargeTax),
+        discountGross: decimalToNumber(locked.discountGross),
       });
 
       const updated = await tx.order.update({
@@ -915,6 +1072,7 @@ async function voidOrder(input: unknown) {
             items: auditItems(updated.items),
             packagingGross: decimalToString(locked.packagingGross),
             extraChargeGross: decimalToString(locked.extraChargeGross),
+            discount: auditDiscount(locked),
             grandTotal: decimalToString(locked.grandTotal),
           },
           afterJson: { status: "VOID" },
@@ -994,6 +1152,7 @@ async function processReturn(input: unknown) {
     };
     fullReturn: boolean;
     returnedMap: Map<string, number>;
+    discountFils: number;
   };
 
   let result: ReturnTxResult;
@@ -1030,12 +1189,15 @@ async function processReturn(input: unknown) {
         lineBaseExclTax: Prisma.Decimal;
         lineTax: Prisma.Decimal;
         lineTotal: Prisma.Decimal;
+        discount: Prisma.Decimal;
+        discountTax: Prisma.Decimal;
       }> = [];
 
       const lines: ReturnPrintLine[] = [];
       let baseFils = 0;
       let taxFils = 0;
       let totalFils = 0;
+      let discountFils = 0;
       for (const r of requestItems) {
         const oi = currentItems.get(r.orderItemId)!;
         const prior = alreadyReturned.get(oi.id) || 0;
@@ -1053,9 +1215,28 @@ async function processReturn(input: unknown) {
           lineTaxAed: decimalToNumber(oi.lineTax),
           lineTotalAed: decimalToNumber(oi.lineTotal),
         });
+        // Discount share = (menu-price share) − (paid share): the credit note then shows the
+        // menu price exactly (1 × 39.00), and all returns of the line add up to its discount.
+        const lineDiscFils = toFils(decimalToNumber(oi.discount));
+        const lineDiscTaxFils = toFils(decimalToNumber(oi.discountTax));
+        let disc = { totalFils: 0, taxFils: 0 };
+        if (lineDiscFils !== 0) {
+          const menu = proportionalReturnFromSnapshot({
+            soldQty: oi.qty,
+            returnQty: r.qty,
+            priorReturnedQty: prior,
+            lineBaseExclTaxAed: fromFils(
+              toFils(decimalToNumber(oi.lineBaseExclTax)) + lineDiscFils - lineDiscTaxFils
+            ),
+            lineTaxAed: fromFils(toFils(decimalToNumber(oi.lineTax)) + lineDiscTaxFils),
+            lineTotalAed: fromFils(toFils(decimalToNumber(oi.lineTotal)) + lineDiscFils),
+          });
+          disc = { totalFils: menu.totalFils - prop.totalFils, taxFils: menu.taxFils - prop.taxFils };
+        }
         baseFils += prop.baseFils;
         taxFils += prop.taxFils;
         totalFils += prop.totalFils;
+        discountFils += disc.totalFils;
         returnRows.push({
           orderItemId: oi.id,
           sku: oi.sku,
@@ -1064,6 +1245,8 @@ async function processReturn(input: unknown) {
           lineBaseExclTax: filsToDecimal(-prop.baseFils),
           lineTax: filsToDecimal(-prop.taxFils),
           lineTotal: filsToDecimal(-prop.totalFils),
+          discount: filsToDecimal(-disc.totalFils),
+          discountTax: filsToDecimal(-disc.taxFils),
         });
         lines.push({
           name: oi.name,
@@ -1074,6 +1257,8 @@ async function processReturn(input: unknown) {
           lineBaseExclTax: fromFils(-prop.baseFils).toFixed(2),
           lineTax: fromFils(-prop.taxFils).toFixed(2),
           lineTotal: fromFils(-prop.totalFils).toFixed(2),
+          discount: fromFils(-disc.totalFils).toFixed(2),
+          discountTax: fromFils(-disc.taxFils).toFixed(2),
         });
       }
 
@@ -1120,6 +1305,7 @@ async function processReturn(input: unknown) {
           extraChargeGross: chargeRefund.extraChargeGross,
           extraChargeBaseExclTax: chargeRefund.extraChargeBaseExclTax,
           extraChargeTax: chargeRefund.extraChargeTax,
+          discountGross: fromFils(-discountFils),
           subtotalExclTax,
           totalTax,
           grandTotal,
@@ -1159,6 +1345,9 @@ async function processReturn(input: unknown) {
             chargesRefunded: fullReturn
               ? -(chargeRefund.packagingGross + chargeRefund.extraChargeGross)
               : 0,
+            ...(discountFils > 0
+              ? { discountShare: fromFils(discountFils).toFixed(2), billDiscount: auditDiscount(current) }
+              : {}),
             items: lines.map((l) => ({
               name: l.name,
               qty: l.qty,
@@ -1200,6 +1389,7 @@ async function processReturn(input: unknown) {
         chargeRefund,
         fullReturn,
         returnedMap,
+        discountFils,
       };
     });
   } catch (e) {
@@ -1220,6 +1410,7 @@ async function processReturn(input: unknown) {
       packagingGross: Number(result.chargeRefund.packagingGross).toFixed(2),
       extraChargeGross: Number(result.chargeRefund.extraChargeGross).toFixed(2),
       extraChargeLabel: result.extraChargeLabel,
+      discountGross: fromFils(-result.discountFils).toFixed(2),
       fullReturn: result.fullReturn,
       lines: result.lines,
     },
@@ -1249,6 +1440,11 @@ export async function getOrderAction(id: string) {
         extraChargeLabel: true,
         extraChargeBaseExclTax: true,
         extraChargeTax: true,
+        discountType: true,
+        discountValue: true,
+        discountGross: true,
+        discountBaseExclTax: true,
+        discountTax: true,
         subtotalExclTax: true,
         totalTax: true,
         grandTotal: true,
@@ -1269,6 +1465,8 @@ export async function getOrderAction(id: string) {
             lineBaseExclTax: true,
             lineTax: true,
             lineTotal: true,
+            discount: true,
+            discountTax: true,
             modifiers: true,
           },
           orderBy: { id: "asc" },
@@ -1331,6 +1529,7 @@ export async function listOrdersAction(opts: {
       packagingGross: true,
       extraChargeGross: true,
       extraChargeLabel: true,
+      discountGross: true,
       totalTax: true,
       grandTotal: true,
       createdAt: true,
@@ -1350,6 +1549,7 @@ export async function listOrdersAction(opts: {
     packagingGross: decimalToString(o.packagingGross),
     extraChargeGross: decimalToString(o.extraChargeGross),
     extraChargeLabel: o.extraChargeLabel,
+    discountGross: decimalToString(o.discountGross),
     totalTax: decimalToString(o.totalTax),
     grandTotal: decimalToString(o.grandTotal),
     createdAt: o.createdAt.toISOString(),

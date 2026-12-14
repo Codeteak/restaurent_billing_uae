@@ -80,6 +80,8 @@ type RollupRow = {
   pack_v_fils: number | bigint;
   extra_g_fils: number | bigint;
   extra_v_fils: number | bigint;
+  discount_fils: number | bigint;
+  discount_orders: number | bigint;
 };
 
 type ModeVatRow = {
@@ -143,7 +145,9 @@ export async function getSalesSummaryAction(input: {
       COALESCE(SUM("packagingGrossFils"), 0)::bigint AS pack_g_fils,
       COALESCE(SUM("packagingVatFils"), 0)::bigint AS pack_v_fils,
       COALESCE(SUM("extraGrossFils"), 0)::bigint AS extra_g_fils,
-      COALESCE(SUM("extraVatFils"), 0)::bigint AS extra_v_fils
+      COALESCE(SUM("extraVatFils"), 0)::bigint AS extra_v_fils,
+      COALESCE(SUM("discountFils"), 0)::bigint AS discount_fils,
+      COALESCE(SUM("discountOrders"), 0)::int AS discount_orders
     FROM "DailySalesSummary"
     WHERE "dateKey" >= ${fromKey}
       AND "dateKey" <= ${toKey}
@@ -178,6 +182,8 @@ export async function getSalesSummaryAction(input: {
   const packagingVat = num(r?.pack_v_fils);
   const extraGross = num(r?.extra_g_fils);
   const extraVat = num(r?.extra_v_fils);
+  const discountTotal = num(r?.discount_fils);
+  const discountCount = num(r?.discount_orders);
   const aov = orderCount ? netSales / orderCount / 100 : 0;
 
   return {
@@ -196,6 +202,11 @@ export async function getSalesSummaryAction(input: {
       packagingVat: filsToAedString(packagingVat),
       extraChargeGross: filsToAedString(extraGross),
       extraChargeVat: filsToAedString(extraVat),
+      /** Discounts given on bills sold in the range (already taken off Gross Sales). */
+      discountTotal: filsToAedString(discountTotal),
+      discountCount,
+      /** Gross Sales + discounts = what the bills were worth at menu price. */
+      salesBeforeDiscount: filsToAedString(grossSales + discountTotal),
     },
     payments: {
       card: {
@@ -274,6 +285,8 @@ async function rebuildDailySummary(
     pack_v_fils: number | bigint;
     extra_g_fils: number | bigint;
     extra_v_fils: number | bigint;
+    discount_fils: number | bigint;
+    discount_orders: number | bigint;
   };
 
   type RetDayAgg = {
@@ -302,7 +315,9 @@ async function rebuildDailySummary(
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."discountGross" * 100) ELSE 0 END), 0)::bigint AS discount_fils,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."discountGross" > 0)::int AS discount_orders
       FROM "Order" o
       WHERE o."createdAt" >= ${start}
         AND o."createdAt" <= ${end}
@@ -342,6 +357,8 @@ async function rebuildDailySummary(
       packagingVatFils: number;
       extraGrossFils: number;
       extraVatFils: number;
+      discountFils: number;
+      discountOrders: number;
     }
   >();
 
@@ -361,6 +378,8 @@ async function rebuildDailySummary(
       packagingVatFils: num(row.pack_v_fils),
       extraGrossFils: num(row.extra_g_fils),
       extraVatFils: num(row.extra_v_fils),
+      discountFils: num(row.discount_fils),
+      discountOrders: num(row.discount_orders),
     });
   }
   for (const row of returnDays) {
@@ -379,6 +398,8 @@ async function rebuildDailySummary(
       packagingVatFils: 0,
       extraGrossFils: 0,
       extraVatFils: 0,
+      discountFils: 0,
+      discountOrders: 0,
     };
     cur.returnsCount = num(row.returns_count);
     cur.returnsTotalFils = num(row.returns_fils);
@@ -409,6 +430,7 @@ async function rebuildDailySummary(
           ${v.returnsCount}, ${v.returnsTotalFils}, ${v.returnsVatFils},
           ${v.packagingGrossFils}, ${v.packagingVatFils},
           ${v.extraGrossFils}, ${v.extraVatFils},
+          ${v.discountFils}, ${v.discountOrders},
           NOW()
         )`
     );
@@ -421,6 +443,7 @@ async function rebuildDailySummary(
         "returnsCount", "returnsTotalFils", "returnsVatFils",
         "packagingGrossFils", "packagingVatFils",
         "extraGrossFils", "extraVatFils",
+        "discountFils", "discountOrders",
         "updatedAt"
       ) VALUES ${Prisma.join(values)}
       ON CONFLICT ("dateKey") DO UPDATE SET
@@ -439,6 +462,8 @@ async function rebuildDailySummary(
         "packagingVatFils" = EXCLUDED."packagingVatFils",
         "extraGrossFils" = EXCLUDED."extraGrossFils",
         "extraVatFils" = EXCLUDED."extraVatFils",
+        "discountFils" = EXCLUDED."discountFils",
+        "discountOrders" = EXCLUDED."discountOrders",
         "updatedAt" = NOW()
     `;
   }

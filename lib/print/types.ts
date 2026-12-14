@@ -12,6 +12,9 @@ export interface ReturnPrintLine {
   lineBaseExclTax: string;
   lineTax: string;
   lineTotal: string;
+  /** Share of the bill discount on these units (≤ 0); lineTotal is already after it. */
+  discount?: string;
+  discountTax?: string;
 }
 
 export interface PrintJob {
@@ -27,6 +30,8 @@ export interface PrintJob {
     packagingGross?: string;
     extraChargeGross?: string;
     extraChargeLabel?: string | null;
+    /** Discount share on the returned items (≤ 0); the refund is already after it. */
+    discountGross?: string;
     fullReturn?: boolean;
     /** Return row id → printed as the credit note number. */
     returnId?: string;

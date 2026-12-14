@@ -11,6 +11,7 @@ export const ACTIVITY_ACTIONS = [
   "ORDER_EDIT",
   "ORDER_VOID",
   "ORDER_RETURN",
+  "ORDER_DISCOUNT",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -20,10 +21,19 @@ export const ACTIVITY_FILTERS = {
   edits: ["ORDER_EDIT"],
   voids: ["ORDER_VOID"],
   returns: ["ORDER_RETURN"],
+  discounts: ["ORDER_DISCOUNT"],
 } as const satisfies Record<string, readonly ActivityAction[]>;
 export type ActivityFilter = keyof typeof ACTIVITY_FILTERS;
 
-export type ActivityKind = "login" | "failed" | "switch" | "logout" | "edit" | "void" | "return";
+export type ActivityKind =
+  | "login"
+  | "failed"
+  | "switch"
+  | "logout"
+  | "edit"
+  | "void"
+  | "return"
+  | "discount";
 
 export interface ActivityEntry {
   id: string;
@@ -85,10 +95,20 @@ function withAddons(mods: unknown): string {
   return names.length ? ` (with ${names.join(", ")})` : "";
 }
 
-/** "2 × Zinger Burger (with Add On Chicken Patty) — AED 44.00" */
+/** "2 × Zinger Burger (with Add On Chicken Patty) — AED 44.00" (after any bill discount) */
 function itemLine(i: Obj): string {
   const line = `${num(i.qty) ?? 1} × ${str(i.name) ?? "Item"}${withAddons(i.modifiers)}`;
-  return i.lineTotal != null ? `${line} — ${aed(i.lineTotal)}` : line;
+  if (i.lineTotal == null) return line;
+  const d = num(i.discount) ?? 0;
+  return d > 0 ? `${line} — ${aed(i.lineTotal)} (after ${aed(d)} discount)` : `${line} — ${aed(i.lineTotal)}`;
+}
+
+/** "10% (AED 3.90 off)" / "AED 5.00 off"; null when there is no discount. */
+export function discountText(v: unknown): string | null {
+  const d = obj(v);
+  const amount = num(d.amount);
+  if (!amount || amount <= 0) return null;
+  return d.type === "PERCENT" ? `${num(d.value) ?? 0}% (${aed(amount)} off)` : `${aed(amount)} off`;
 }
 
 function itemList(v: unknown): string | null {
@@ -159,6 +179,15 @@ export function describeEditChanges(before: Obj, after: Obj): string[] {
   ] as const) {
     if (key in after && (num(before[key]) ?? 0) !== (num(after[key]) ?? 0)) {
       out.push(`${label}: ${aed(before[key])} → ${aed(after[key])}`);
+    }
+  }
+  if ("discount" in after || "discount" in before) {
+    const was = discountText(before.discount);
+    const now = discountText(after.discount);
+    if (was !== now) {
+      out.push(
+        !was ? `Discount added: ${now}` : !now ? `Discount removed (was ${was})` : `Discount: ${was} → ${now}`
+      );
     }
   }
   const bt = num(before.grandTotal);
@@ -272,6 +301,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       ] as const) {
         if ((num(before[key]) ?? 0) > 0) details.push(`${label}: ${aed(before[key])}`);
       }
+      if (discountText(before.discount)) details.push(`Discount on this bill: ${discountText(before.discount)}`);
       if (before.paymentMethod) details.push(`Was paid by ${payLabel(before.paymentMethod).toLowerCase()}`);
       const made = madeLine(before);
       if (made) details.push(made);
@@ -295,6 +325,12 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       if ((num(after.chargesRefunded) ?? 0) > 0) {
         details.push(`Packaging / extra charges refunded: ${aed(after.chargesRefunded)}`);
       }
+      if ((num(after.discountShare) ?? 0) > 0) {
+        details.push(
+          `Bill had a discount${discountText(after.billDiscount) ? ` of ${discountText(after.billDiscount)}` : ""}; ` +
+            `${aed(after.discountShare)} of it was on these items, so the refund is that much lower`
+        );
+      }
       if (after.paymentMethod) details.push(`Refund paid back by ${payLabel(after.paymentMethod).toLowerCase()}`);
       if (after.fullReturn === true) details.push("The whole bill is now returned");
       else if (after.billTotal != null) details.push(`Bill total was ${aed(after.billTotal)}; the rest stays sold`);
@@ -311,6 +347,25 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
         details,
         orderNumber,
       };
+    }
+    case "ORDER_DISCOUNT": {
+      const now = discountText(after.discount);
+      const was = discountText(before.discount);
+      const details: string[] = [];
+      if (after.itemsBeforeDiscount != null) details.push(`Items at menu price: ${aed(after.itemsBeforeDiscount)}`);
+      if (after.grandTotal != null) details.push(`Bill total now: ${aed(after.grandTotal)}`);
+      if (was && now) details.push(`Before: ${was}`);
+      const items = itemList(after.items);
+      if (items) details.push(`Items: ${items}`);
+      if (after.paymentMethod) details.push(`Paid by ${payLabel(after.paymentMethod).toLowerCase()}`);
+      if (str(after.customerName)) details.push(`Customer: ${str(after.customerName)}`);
+      const title = !now ? "Discount removed" : was ? "Discount changed" : "Discount given";
+      const summary = !now
+        ? `${who} removed the discount${was ? ` of ${was}` : ""} from ${bill}.`
+        : was
+          ? `${who} changed the discount on ${bill} to ${now}.`
+          : `${who} gave a discount of ${now} on ${bill}${after.onEdit === true ? " while changing it" : ""}.`;
+      return { ...base, kind: "discount", title, summary, details, orderNumber };
     }
     default:
       return { ...base, kind: "edit", title: row.action, summary: `${who}: ${row.action}`, details: [] };

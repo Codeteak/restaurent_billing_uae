@@ -49,7 +49,10 @@ import { ChevronDown, ChevronUp, Loader2, Minus, Plus, Search, SlidersHorizontal
 const GRID_PAGE = 60;
 const EXTRA_LABEL_TAGS = ["Delivery", "Service", "Tip", "Packing"] as const;
 
-export function PosTerminal() {
+/** Quick percentages for the admin discount. */
+const DISCOUNT_PRESETS = [5, 10, 15, 20] as const;
+
+export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const { settings: shopSettings } = useShopSettings();
   const settings = shopSettings ? mergePrintSettings(shopSettings) : null;
@@ -63,6 +66,8 @@ export function PosTerminal() {
   const [visibleLimit, setVisibleLimit] = useState(GRID_PAGE);
   const [cartOpen, setCartOpen] = useState(false);
   const [billDetailsOpen, setBillDetailsOpen] = useState(false);
+  /** % or AED for the next discount typed (the store keeps the active one). */
+  const [discountMode, setDiscountMode] = useState<"PERCENT" | "AMOUNT">("PERCENT");
   const [pending, start] = useTransition();
   const defaultCategorySet = useRef(false);
   /** Set synchronously on submit — blocks a second Ctrl+Enter / tap before `pending` renders. */
@@ -214,6 +219,18 @@ export function PosTerminal() {
         setModLineKey(line.key);
         return;
       }
+    }
+    const cart = usePosStore.getState();
+    if (cart.discount && !isAdmin && !cart.editingOrderId) {
+      toast.error("Only the shop admin can give a discount — remove it or switch to admin");
+      setBillDetailsOpen(true);
+      return;
+    }
+    const discountError = cart.getTotals(chargeTaxRate).discountError;
+    if (discountError) {
+      toast.error(discountError);
+      setBillDetailsOpen(true);
+      return;
     }
     const payload = store.getCreatePayload();
     if (!payload.ok) {
@@ -524,9 +541,10 @@ export function PosTerminal() {
             onClick={() => setBillDetailsOpen((o) => !o)}
           >
             <span>
-              Notes & charges
+              {isAdmin ? "Notes, charges & discount" : "Notes & charges"}
               {(store.packagingChargeAed > 0 ||
                 store.extraChargeAed > 0 ||
+                store.discount ||
                 store.kitchenNotes.trim()) &&
                 " · set"}
             </span>
@@ -604,6 +622,105 @@ export function PosTerminal() {
                   />
                 </div>
               )}
+              {isAdmin ? (
+                <div className="space-y-1.5 rounded-md border border-dashed p-1.5">
+                  <div className="flex items-center justify-between text-xs font-medium">
+                    <span>Discount (admin only)</span>
+                    {store.discount && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-red-700 underline underline-offset-2"
+                        onClick={() => store.setDiscount(null)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <div className="flex shrink-0 rounded-md border overflow-hidden" role="group" aria-label="Discount type">
+                      {(["PERCENT", "AMOUNT"] as const).map((t) => {
+                        const active = (store.discount?.type ?? discountMode) === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            aria-pressed={active}
+                            className={cn(
+                              "h-11 px-3 text-sm font-medium",
+                              active ? "bg-emerald-700 text-white" : "bg-white hover:bg-muted"
+                            )}
+                            onClick={() => {
+                              setDiscountMode(t);
+                              if (store.discount) store.setDiscount({ type: t, value: store.discount.value });
+                            }}
+                          >
+                            {t === "PERCENT" ? "%" : "AED"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={(store.discount?.type ?? discountMode) === "PERCENT" ? 100 : undefined}
+                      step="0.01"
+                      inputMode="decimal"
+                      className="h-11"
+                      aria-label="Discount value"
+                      placeholder={(store.discount?.type ?? discountMode) === "PERCENT" ? "Discount %" : "Discount AED"}
+                      enterKeyHint="done"
+                      value={store.discount?.value ?? ""}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        const type = store.discount?.type ?? discountMode;
+                        store.setDiscount(
+                          Number.isFinite(v) && v > 0 ? { type, value: type === "PERCENT" ? Math.min(100, v) : v } : null
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {DISCOUNT_PRESETS.map((pct) => {
+                      const active = store.discount?.type === "PERCENT" && store.discount.value === pct;
+                      return (
+                        <Button
+                          key={pct}
+                          type="button"
+                          size="sm"
+                          variant={active ? "default" : "outline"}
+                          className={cn("h-9 px-2.5 text-xs", active && "bg-emerald-700 hover:bg-emerald-800")}
+                          onClick={() => {
+                            setDiscountMode("PERCENT");
+                            store.setDiscount(active ? null : { type: "PERCENT", value: pct });
+                          }}
+                        >
+                          {pct}%
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    On items only — packaging and extra charges are not discounted.
+                  </p>
+                </div>
+              ) : (
+                store.discount && (
+                  <p className="text-[11px] rounded-md bg-amber-50 text-amber-900 px-2 py-1">
+                    {store.editingOrderId
+                      ? "This bill has a discount from the admin. It stays as it is; only the admin can change it."
+                      : "Only the shop admin can give a discount."}
+                    {!store.editingOrderId && (
+                      <button
+                        type="button"
+                        className="ml-1 underline underline-offset-2"
+                        onClick={() => store.setDiscount(null)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </p>
+                )
+              )}
             </div>
           )}
         </div>
@@ -616,7 +733,7 @@ export function PosTerminal() {
             Excl. VAT {formatCurrency(totals.subtotalExclTax)} · VAT{" "}
             {formatCurrency(totals.totalTax)}
           </span>
-          {(totals.packagingGross > 0 || totals.extraGross > 0) && (
+          {(totals.packagingGross > 0 || totals.extraGross > 0) && totals.discountGross <= 0 && (
             <span>
               {totals.packagingGross > 0 && `Pkg ${formatCurrency(totals.packagingGross)}`}
               {totals.packagingGross > 0 && totals.extraGross > 0 && " · "}
@@ -624,6 +741,24 @@ export function PosTerminal() {
             </span>
           )}
         </div>
+        {totals.discountGross > 0 && (
+          <div className="flex justify-between text-xs">
+            <span className="text-muted-foreground">
+              Items {formatCurrency(totals.itemsGross)}
+              {totals.packagingGross > 0 && ` · Pkg ${formatCurrency(totals.packagingGross)}`}
+              {totals.extraGross > 0 && ` · ${extraLabel} ${formatCurrency(totals.extraGross)}`}
+            </span>
+            <span className="font-medium text-emerald-800 tabular-nums">
+              {store.discount?.type === "PERCENT" ? `Discount ${store.discount.value}%` : "Discount"} −
+              {formatCurrency(totals.discountGross)}
+            </span>
+          </div>
+        )}
+        {totals.discountError && (
+          <p className="text-[11px] text-destructive" role="alert">
+            {totals.discountError}
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-[11px] text-muted-foreground leading-none">Grand total</div>

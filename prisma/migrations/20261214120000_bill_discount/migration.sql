@@ -1,0 +1,30 @@
+-- Admin bill discount (percent or amount) on items; additive, existing rows default to no discount.
+DO $$ BEGIN
+  CREATE TYPE "DiscountType" AS ENUM ('PERCENT', 'AMOUNT');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER TABLE "Order"
+  ADD COLUMN IF NOT EXISTS "discountType" "DiscountType",
+  ADD COLUMN IF NOT EXISTS "discountValue" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountGross" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountBaseExclTax" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountTax" DECIMAL(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "OrderItem"
+  ADD COLUMN IF NOT EXISTS "discount" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountTax" DECIMAL(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "Return"
+  ADD COLUMN IF NOT EXISTS "discountGross" DECIMAL(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "ReturnItem"
+  ADD COLUMN IF NOT EXISTS "discount" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountTax" DECIMAL(12,2) NOT NULL DEFAULT 0;
+
+ALTER TABLE "DailySalesSummary"
+  ADD COLUMN IF NOT EXISTS "discountFils" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "discountOrders" INTEGER NOT NULL DEFAULT 0;
+
+-- Activity log: discount given / changed / removed on a bill
+ALTER TYPE "AuditAction" ADD VALUE IF NOT EXISTS 'ORDER_DISCOUNT';

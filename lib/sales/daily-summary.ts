@@ -17,6 +17,9 @@ export type DailySummaryDelta = {
   packagingVatFils?: number;
   extraGrossFils?: number;
   extraVatFils?: number;
+  /** Discount given on bills (VAT-incl.) and the number of discounted bills. */
+  discountFils?: number;
+  discountOrders?: number;
 };
 
 export function aedToFils(aed: number | string | { toString(): string }): number {
@@ -31,8 +34,10 @@ export function orderCreateDelta(input: {
   packagingTax?: number | string;
   extraChargeGross?: number | string;
   extraChargeTax?: number | string;
+  discountGross?: number | string;
 }): DailySummaryDelta {
   const gross = aedToFils(input.grandTotal);
+  const discount = Math.abs(aedToFils(input.discountGross ?? 0));
   const vat = aedToFils(input.totalTax);
   const card = input.paymentMethod === "CARD";
   return {
@@ -48,6 +53,8 @@ export function orderCreateDelta(input: {
     packagingVatFils: aedToFils(input.packagingTax ?? 0),
     extraGrossFils: aedToFils(input.extraChargeGross ?? 0),
     extraVatFils: aedToFils(input.extraChargeTax ?? 0),
+    discountFils: discount,
+    discountOrders: discount > 0 ? 1 : 0,
   };
 }
 
@@ -60,6 +67,7 @@ export function orderVoidDelta(input: {
   packagingTax?: number | string;
   extraChargeGross?: number | string;
   extraChargeTax?: number | string;
+  discountGross?: number | string;
 }): DailySummaryDelta {
   const d = orderCreateDelta(input);
   return {
@@ -75,6 +83,8 @@ export function orderVoidDelta(input: {
     packagingVatFils: -(d.packagingVatFils || 0),
     extraGrossFils: -(d.extraGrossFils || 0),
     extraVatFils: -(d.extraVatFils || 0),
+    discountFils: -(d.discountFils || 0),
+    discountOrders: -(d.discountOrders || 0),
   };
 }
 
@@ -88,12 +98,14 @@ export function orderEditDelta(input: {
   prevPackagingTax?: number | string;
   prevExtraGross?: number | string;
   prevExtraTax?: number | string;
+  prevDiscountGross?: number | string;
   nextGrandTotal: number | string;
   nextTotalTax: number | string;
   nextPackagingGross?: number | string;
   nextPackagingTax?: number | string;
   nextExtraGross?: number | string;
   nextExtraTax?: number | string;
+  nextDiscountGross?: number | string;
 }): DailySummaryDelta {
   const prev = orderVoidDelta({
     paymentMethod: input.prevPaymentMethod,
@@ -103,6 +115,7 @@ export function orderEditDelta(input: {
     packagingTax: input.prevPackagingTax,
     extraChargeGross: input.prevExtraGross,
     extraChargeTax: input.prevExtraTax,
+    discountGross: input.prevDiscountGross,
   });
   const next = orderCreateDelta({
     paymentMethod: input.paymentMethod,
@@ -112,6 +125,7 @@ export function orderEditDelta(input: {
     packagingTax: input.nextPackagingTax,
     extraChargeGross: input.nextExtraGross,
     extraChargeTax: input.nextExtraTax,
+    discountGross: input.nextDiscountGross,
   });
   return {
     totalOrders: (prev.totalOrders || 0) + (next.totalOrders || 0),
@@ -126,6 +140,8 @@ export function orderEditDelta(input: {
     packagingVatFils: (prev.packagingVatFils || 0) + (next.packagingVatFils || 0),
     extraGrossFils: (prev.extraGrossFils || 0) + (next.extraGrossFils || 0),
     extraVatFils: (prev.extraVatFils || 0) + (next.extraVatFils || 0),
+    discountFils: (prev.discountFils || 0) + (next.discountFils || 0),
+    discountOrders: (prev.discountOrders || 0) + (next.discountOrders || 0),
   };
 }
 
@@ -179,6 +195,8 @@ export async function applyDailySummaryDelta(
     packagingVatFils: delta.packagingVatFils ?? 0,
     extraGrossFils: delta.extraGrossFils ?? 0,
     extraVatFils: delta.extraVatFils ?? 0,
+    discountFils: delta.discountFils ?? 0,
+    discountOrders: delta.discountOrders ?? 0,
   };
 
   if (Object.values(d).every((v) => v === 0)) return;
@@ -192,6 +210,7 @@ export async function applyDailySummaryDelta(
       "returnsCount", "returnsTotalFils", "returnsVatFils",
       "packagingGrossFils", "packagingVatFils",
       "extraGrossFils", "extraVatFils",
+      "discountFils", "discountOrders",
       "updatedAt"
     ) VALUES (
       ${dateKey},
@@ -201,6 +220,7 @@ export async function applyDailySummaryDelta(
       ${d.returnsCount}, ${d.returnsTotalFils}, ${d.returnsVatFils},
       ${d.packagingGrossFils}, ${d.packagingVatFils},
       ${d.extraGrossFils}, ${d.extraVatFils},
+      ${d.discountFils}, ${d.discountOrders},
       NOW()
     )
     ON CONFLICT ("dateKey") DO UPDATE SET
@@ -219,6 +239,8 @@ export async function applyDailySummaryDelta(
       "packagingVatFils" = "DailySalesSummary"."packagingVatFils" + EXCLUDED."packagingVatFils",
       "extraGrossFils" = "DailySalesSummary"."extraGrossFils" + EXCLUDED."extraGrossFils",
       "extraVatFils" = "DailySalesSummary"."extraVatFils" + EXCLUDED."extraVatFils",
+      "discountFils" = "DailySalesSummary"."discountFils" + EXCLUDED."discountFils",
+      "discountOrders" = "DailySalesSummary"."discountOrders" + EXCLUDED."discountOrders",
       "updatedAt" = NOW()
   `;
 }

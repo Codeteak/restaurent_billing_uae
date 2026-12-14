@@ -85,7 +85,33 @@ type ReturnTotals = NonNullable<PrintJob["returnTotals"]>;
 type ReceiptItem = Pick<
   OrderDTO["items"][number],
   "name" | "qty" | "taxRate" | "lineBaseExclTax" | "lineTax" | "lineTotal"
-> & { nameAlt?: string | null; modifiers?: LineModifier[] };
+> & { nameAlt?: string | null; modifiers?: LineModifier[]; discount?: string; discountTax?: string };
+
+const fils = (v: string | number | undefined) => Math.round(Number(v || 0) * 100);
+const filsStr = (f: number) => (f / 100).toFixed(2);
+
+/**
+ * Line amounts BEFORE the bill discount. Stored lines are after their share of the
+ * discount; the receipt prints the normal price per item and one "Discount" line, so
+ * items − discount + charges = total, and the VAT column adds up the same way.
+ */
+function beforeDiscount<T extends ReceiptItem>(item: T): T {
+  const d = fils(item.discount);
+  if (d === 0) return item;
+  const dTax = fils(item.discountTax);
+  return {
+    ...item,
+    lineTotal: filsStr(fils(item.lineTotal) + d),
+    lineTax: filsStr(fils(item.lineTax) + dTax),
+    lineBaseExclTax: filsStr(fils(item.lineBaseExclTax) + d - dTax),
+  };
+}
+
+/** "Discount 10%" / "Discount" (AED amount). */
+export function discountLabel(type: string | null | undefined, value: string | number | undefined): string {
+  if (type === "PERCENT") return `Discount ${Number(value || 0).toString()}%`;
+  return "Discount";
+}
 
 /** "+ Add On Chicken Patty x2 +10.00" — price per dish; included choices show no price. */
 function modifierPriceLabel(m: LineModifier): string {
@@ -191,7 +217,12 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   lines.push(divider(w));
 
   for (const item of order.items) {
-    lines.push(...itemBlock(w, item));
+    lines.push(...itemBlock(w, beforeDiscount(item)));
+  }
+
+  if (fils(order.discountGross) > 0) {
+    lines.push(columns(w, discountLabel(order.discountType, order.discountValue), money(-Number(order.discountGross))));
+    lines.push(columns(w, "  VAT incl.", money(-Number(order.discountTax || 0))));
   }
 
   if (Number(order.packagingGross) > 0) {
@@ -304,7 +335,13 @@ export function renderReturnReceipt(
   if (totals.reason) lines.push(...wrapText(`Reason: ${totals.reason}`, w));
   lines.push(divider(w));
   for (const item of totals.lines ?? []) {
-    lines.push(...itemBlock(w, item));
+    lines.push(...itemBlock(w, beforeDiscount(item)));
+  }
+  const returnDiscountFils = (totals.lines ?? []).reduce((s, l) => s + fils(l.discount), 0);
+  if (returnDiscountFils !== 0) {
+    const returnDiscountTax = (totals.lines ?? []).reduce((s, l) => s + fils(l.discountTax), 0);
+    lines.push(columns(w, "Less discount", money(filsStr(-returnDiscountFils))));
+    lines.push(columns(w, "  VAT incl.", money(filsStr(-returnDiscountTax))));
   }
   if (totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0) {
     lines.push(columns(w, "Packaging", money(totals.packagingGross)));
@@ -399,7 +436,7 @@ function itemsHtml(items: ReceiptItem[]): string {
 }
 
 function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): string {
-  const items = itemsHtml(order.items);
+  const items = itemsHtml(order.items.map(beforeDiscount));
 
   return `
   <div class="receipt">
@@ -419,6 +456,12 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     <div class="row"><span>Pay</span><span>${escapeHtml(order.paymentMethod)}</span></div>
     <hr/>
     ${items}
+    ${
+      fils(order.discountGross) > 0
+        ? `<div class="row"><span>${escapeHtml(discountLabel(order.discountType, order.discountValue))}</span><span class="amt">-${Number(order.discountGross).toFixed(2)}</span></div>
+           <div class="row small muted"><span>VAT incl.</span><span class="amt">-${Number(order.discountTax || 0).toFixed(2)}</span></div>`
+        : ""
+    }
     ${
       Number(order.packagingGross) > 0
         ? `<div class="row"><span>Packaging</span><span class="amt">${Number(order.packagingGross).toFixed(2)}</span></div>
@@ -463,7 +506,12 @@ function renderReturnReceiptHtml(
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(returnedAt))}</span></div>
     ${totals.reason ? `<div class="small">Reason: ${escapeHtml(totals.reason)}</div>` : ""}
     <hr/>
-    ${itemsHtml(totals.lines ?? [])}
+    ${itemsHtml((totals.lines ?? []).map(beforeDiscount))}
+    ${
+      (totals.lines ?? []).some((l) => fils(l.discount) !== 0)
+        ? `<div class="row"><span>Less discount</span><span class="amt">${filsStr(-(totals.lines ?? []).reduce((s, l) => s + fils(l.discount), 0))}</span></div>`
+        : ""
+    }
     ${
       totals.packagingGross && Math.abs(Number(totals.packagingGross)) > 0
         ? `<div class="row"><span>Packaging</span><span class="amt">${Number(totals.packagingGross).toFixed(2)}</span></div>`

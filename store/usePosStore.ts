@@ -5,7 +5,14 @@ import { persist } from "zustand/middleware";
 import type { CartLine, LineModifier, PaymentMethod, PosProduct } from "@/lib/types";
 import { modifierKey, modifiersUnitFils, unitPriceWithModifiers } from "@/lib/modifiers";
 import { toFils } from "@/lib/tax/vat";
-import { calcLineTax, fromFils, sumOrderTaxWithCharges } from "@/lib/tax/vat";
+import {
+  applyBillDiscount,
+  calcLineTax,
+  fromFils,
+  normalizeBillDiscount,
+  sumOrderTaxWithCharges,
+  type BillDiscount,
+} from "@/lib/tax/vat";
 import {
   CUSTOMER_HELPER,
   getCheckoutBlockReason,
@@ -21,6 +28,8 @@ type PosState = {
   packagingChargeAed: number;
   extraChargeAed: number;
   extraChargeLabel: string;
+  /** Bill discount — only the shop admin can set it (server enforces). */
+  discount: BillDiscount | null;
   editingOrderId: string | null;
   customerError: string | null;
   /**
@@ -43,6 +52,7 @@ type PosState = {
   setPackagingChargeAed: (v: number) => void;
   setExtraChargeAed: (v: number) => void;
   setExtraChargeLabel: (v: string) => void;
+  setDiscount: (d: BillDiscount | null) => void;
   loadForEdit: (payload: {
     orderId: string;
     customerName?: string | null;
@@ -52,6 +62,7 @@ type PosState = {
     packagingChargeAed?: number;
     extraChargeAed?: number;
     extraChargeLabel?: string | null;
+    discount?: BillDiscount | null;
     lines: CartLine[];
   }) => void;
   resetCart: () => void;
@@ -69,6 +80,12 @@ type PosState = {
     packagingTax: number;
     extraGross: number;
     extraTax: number;
+    /** Items before the discount, and the discount taken off them (VAT-incl.). */
+    itemsGross: number;
+    discountGross: number;
+    discountTax: number;
+    /** Set when an AED discount is more than the items total (server refuses it). */
+    discountError: string | null;
   };
   getCreatePayload: () =>
     | { ok: true; payload: unknown }
@@ -96,6 +113,7 @@ export const usePosStore = create<PosState>()(
       packagingChargeAed: 0,
       extraChargeAed: 0,
       extraChargeLabel: "",
+      discount: null,
       editingOrderId: null,
       customerError: null,
       checkoutKey: null,
@@ -195,6 +213,7 @@ export const usePosStore = create<PosState>()(
       setPackagingChargeAed: (v) => set({ packagingChargeAed: clampCharge(v), checkoutKey: null }),
       setExtraChargeAed: (v) => set({ extraChargeAed: clampCharge(v), checkoutKey: null }),
       setExtraChargeLabel: (v) => set({ extraChargeLabel: v.slice(0, 60), checkoutKey: null }),
+      setDiscount: (d) => set({ discount: normalizeBillDiscount(d), checkoutKey: null }),
 
       loadForEdit: (payload) =>
         set({
@@ -206,6 +225,7 @@ export const usePosStore = create<PosState>()(
           packagingChargeAed: clampCharge(payload.packagingChargeAed ?? 0),
           extraChargeAed: clampCharge(payload.extraChargeAed ?? 0),
           extraChargeLabel: payload.extraChargeLabel || "",
+          discount: normalizeBillDiscount(payload.discount ?? null),
           lines: payload.lines,
           customerError: null,
           checkoutKey: null,
@@ -221,6 +241,7 @@ export const usePosStore = create<PosState>()(
           packagingChargeAed: 0,
           extraChargeAed: 0,
           extraChargeLabel: "",
+          discount: null,
           editingOrderId: null,
           customerError: null,
           checkoutKey: null,
@@ -282,7 +303,7 @@ export const usePosStore = create<PosState>()(
 
       getTotals: (chargeTaxRate = 5) => {
         const s = get();
-        const taxLines = s.lines.map((l) =>
+        const plainLines = s.lines.map((l) =>
           calcLineTax({
             unitPriceAed: l.unitPrice,
             qty: l.qty,
@@ -290,6 +311,13 @@ export const usePosStore = create<PosState>()(
             taxInclusive: l.taxInclusive,
           })
         );
+        // Same maths as the server (lib/tax/vat), so the till shows the exact saved total
+        const itemsGrossFils = plainLines.reduce((sum, l) => sum + l.lineTotalFils, 0);
+        const { lines: taxLines, discount } = applyBillDiscount(plainLines, s.discount);
+        const discountError =
+          s.discount?.type === "AMOUNT" && Math.round(s.discount.value * 100) > itemsGrossFils
+            ? `Discount is more than the items total (${fromFils(itemsGrossFils).toFixed(2)})`
+            : null;
         const totals = sumOrderTaxWithCharges(taxLines, {
           packagingGrossAed: s.packagingChargeAed,
           extraChargeGrossAed: s.extraChargeAed,
@@ -304,6 +332,10 @@ export const usePosStore = create<PosState>()(
           packagingTax: fromFils(totals.packaging.taxFils),
           extraGross: fromFils(totals.extra.grossFils),
           extraTax: fromFils(totals.extra.taxFils),
+          itemsGross: fromFils(itemsGrossFils),
+          discountGross: fromFils(discount.grossFils),
+          discountTax: fromFils(discount.taxFils),
+          discountError,
         };
       },
 
@@ -334,6 +366,7 @@ export const usePosStore = create<PosState>()(
             packagingChargeAed: s.packagingChargeAed,
             extraChargeAed: s.extraChargeAed,
             extraChargeLabel: s.extraChargeLabel || null,
+            discount: s.discount,
             items: s.lines.map((l) => ({
               productId: l.productId,
               sku: l.sku,
@@ -360,6 +393,7 @@ export const usePosStore = create<PosState>()(
         packagingChargeAed: s.packagingChargeAed,
         extraChargeAed: s.extraChargeAed,
         extraChargeLabel: s.extraChargeLabel,
+        discount: s.discount,
         editingOrderId: s.editingOrderId,
         checkoutKey: s.checkoutKey,
       }),
