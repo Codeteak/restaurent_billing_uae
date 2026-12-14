@@ -104,8 +104,9 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
               </div>
               {!shift.isToday && (
                 <div className="text-sm text-red-800">
-                  This session is from an earlier business day. Count the cash and close it, then start today&apos;s
-                  session.
+                  {isAdmin
+                    ? "This session is from an earlier business day. Count the cash and close it, then start today's session."
+                    : "This session is from an earlier business day. Ask the admin to count the cash and close it."}
                 </div>
               )}
             </div>
@@ -121,9 +122,13 @@ export function SessionClient({ isAdmin }: { isAdmin: boolean }) {
                   Print (X report)
                 </Button>
               )}
-              <Button className="h-10 bg-red-700 hover:bg-red-800" onClick={() => setCloseOpen(true)}>
-                Close session
-              </Button>
+              {isAdmin ? (
+                <Button className="h-10 bg-red-700 hover:bg-red-800" onClick={() => setCloseOpen(true)}>
+                  Close session
+                </Button>
+              ) : (
+                <span className="self-center text-xs text-muted-foreground">Only the admin can close the session</span>
+              )}
             </div>
           </div>
           {report && <ShiftReportView r={report} />}

@@ -18,7 +18,8 @@ type Tx = Prisma.TransactionClient;
 export const NO_OPEN_SHIFT =
   "No session is open — count the cash in the drawer and start a session first";
 export const OLD_SHIFT_OPEN =
-  "The session from an earlier day is still open — close it (count the cash) and start today's session";
+  "The session from an earlier day is still open — the admin must close it (count the cash) before today's session can start";
+export const ONLY_ADMIN_CLOSES = "Only the admin can close a session";
 
 export type OpenShiftRef = { id: string; businessDate: string };
 

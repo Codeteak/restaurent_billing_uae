@@ -12,6 +12,7 @@ import {
   blindReport,
   buildShiftReport,
   lockOpenShift,
+  ONLY_ADMIN_CLOSES,
   writeLedger,
   type ShiftReportData,
 } from "@/lib/shift/ledger";
@@ -187,6 +188,7 @@ export async function openShiftAction(input: unknown) {
 export async function closeShiftAction(input: unknown) {
   try {
     const user = await requireSession();
+    if (user.role !== "ADMIN") return { ok: false as const, error: ONLY_ADMIN_CLOSES };
     const rl = rateLimit(`shift:${user.id}`, 20, 60_000);
     if (!rl.ok) return { ok: false as const, error: "Too many tries — wait a minute" };
     const parsed = closeSchema.safeParse(input);

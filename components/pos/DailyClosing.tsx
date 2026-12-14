@@ -116,15 +116,16 @@ export function DailyClosing() {
           <div className="text-sm font-medium">
             {formatBusinessDate(data.businessDate)} · 5:00 AM to next day 5:00 AM
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
             {[
               ["Bills", String(k.orderCount)],
-              ["Net sales", fc(k.netSales)],
-              ["VAT", fc(k.totalVat)],
-              ["Card bills", fc(summary.payments.card.total)],
+              ["Gross sales (bills)", fc(k.grossSales)],
               ["Cash bills", fc(summary.payments.cash.total)],
+              ["Card bills", fc(summary.payments.card.total)],
               ["Returns", `${fc(k.returnsTotal)} (${k.returnsCount})`],
-              ["Discounts", `${fc(k.discountTotal)} (${k.discountCount})`],
+              ["Net sales (after returns)", fc(k.netSales)],
+              ["VAT (after returns)", fc(k.totalVat)],
+              ["Discounts given", `${fc(k.discountTotal)} (${k.discountCount})`],
               ["Cash difference", data.totals.variance == null ? "Not counted yet" : varianceLabel(data.totals.variance)],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border p-2">

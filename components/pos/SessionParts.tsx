@@ -367,8 +367,8 @@ export function ShiftReportView({ r }: { r: ShiftReportData }) {
             <Row label="Bills made" value={`${r.bills.count}${r.bills.voided ? ` (+${r.bills.voided} voided)` : ""}`} />
             <Row label="Bills total" value={fc(r.bills.total)} />
             <Row label="VAT included" value={fc(r.bills.vat)} />
-            {r.bills.discount > 0 && <Row label={`Discounts (${r.bills.discountBills} bills)`} value={fc(r.bills.discount)} />}
-            {r.counts.refunds > 0 && <Row label="Returns" value={String(r.counts.refunds)} />}
+            {r.bills.discount > 0 && <Row label={`Discounts (${r.bills.discountBills} bill${r.bills.discountBills === 1 ? "" : "s"})`} value={fc(r.bills.discount)} />}
+            {r.counts.refunds > 0 && <Row label="Returns made" value={String(r.counts.refunds)} />}
           </div>
         </div>
       )}
@@ -399,10 +399,12 @@ export function SessionBar({
   shift,
   state,
   onStart,
+  isAdmin,
 }: {
   shift: CurrentShift | null;
   state: ShiftState | null;
   onStart: () => void;
+  isAdmin: boolean;
 }) {
   if (!state) return null;
   if (!shift) {
@@ -419,11 +421,14 @@ export function SessionBar({
     return (
       <div className="rounded-md border border-red-300 bg-red-50 px-2 py-1.5 text-xs text-red-900 flex items-center justify-between gap-2">
         <span>
-          Session from {formatBusinessDate(shift.businessDate)} is still open. Close it before billing today.
+          Session from {formatBusinessDate(shift.businessDate)} is still open.{" "}
+          {isAdmin ? "Close it before billing today." : "Ask the admin to close it before billing today."}
         </span>
-        <a href="/session" className="shrink-0 font-semibold underline underline-offset-2">
-          Close it
-        </a>
+        {isAdmin && (
+          <a href="/session" className="shrink-0 font-semibold underline underline-offset-2">
+            Close it
+          </a>
+        )}
       </div>
     );
   }
@@ -433,7 +438,7 @@ export function SessionBar({
         Session open since {formatDubai(new Date(shift.openedAt), "HH:mm")} · {shift.openedBy}
       </span>
       <a href="/session" className="shrink-0 font-medium text-emerald-800 underline underline-offset-2">
-        Cash in/out · Close
+        {isAdmin ? "Cash in/out · Close" : "Cash in/out"}
       </a>
     </div>
   );

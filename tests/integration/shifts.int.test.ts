@@ -37,7 +37,7 @@ const shifts = await import("@/app/actions/shifts");
 const { recalculateSalesSummaryAction } = await import("@/app/actions/reports");
 const { listActivityAction } = await import("@/app/actions/activity");
 const { renderShiftSlip } = await import("@/lib/shift/print");
-const { NO_OPEN_SHIFT, OLD_SHIFT_OPEN } = await import("@/lib/shift/ledger");
+const { NO_OPEN_SHIFT, OLD_SHIFT_OPEN, ONLY_ADMIN_CLOSES } = await import("@/lib/shift/ledger");
 const { dubaiDateKey, dubaiYmd, startOfDubaiDay, addDubaiDays } = await import("@/lib/timezone");
 
 const prisma = new PrismaClient();
@@ -149,8 +149,17 @@ describe("sessions and the cash drawer", () => {
     expect(blind.report.cash.expected).toBe(0);
   });
 
-  it("close with AED 280 counted → short 5.00; report is frozen", async () => {
+  it("a cashier cannot close the session (not even by calling the server directly)", async () => {
     as(cashier);
+    const r = await shifts.closeShiftAction({ countedCash: 280 });
+    expect(r).toMatchObject({ ok: false, error: ONLY_ADMIN_CLOSES });
+    const row = await prisma.shift.findUniqueOrThrow({ where: { id: shiftId } });
+    expect(row.status).toBe("OPEN");
+    expect(row.countedCash).toBeNull();
+  });
+
+  it("admin closes with AED 280 counted → short 5.00; report is frozen", async () => {
+    as(admin);
     const r = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice" });
     if (!r.ok) throw new Error(r.error);
     expect(r.report).toMatchObject({ status: "CLOSED", countedCash: 280, variance: -5 });
@@ -161,7 +170,9 @@ describe("sessions and the cash drawer", () => {
     process.stdout.write(`\n----- session closing slip -----\n${slip}\n`);
     expect(slip).toMatch(/= Expected cash\s+285\.00/);
     expect(slip).toMatch(/Difference\s+Short 5\.00/);
-    // the cashier who closed may see the full (not blind) report
+    expect(row.closedById).toBe(admin.id);
+    // once closed, the cashier who opened it may see the full (not blind) report
+    as(cashier);
     const mine = await shifts.getShiftReportAction(shiftId);
     expect(mine.ok && mine.report?.blind).toBeFalsy();
   });
@@ -210,19 +221,24 @@ describe("sessions and the cash drawer", () => {
     const r = await createOrderAction(bill("CASH", [line("DR-01", 1)]));
     expect(r).toMatchObject({ ok: false, error: OLD_SHIFT_OPEN });
     expect((await shifts.getCurrentShiftAction()).shift).toMatchObject({ id: old.id, isToday: false });
+    expect((await shifts.closeShiftAction({ countedCash: 0 })).ok).toBe(false);
+    as(admin);
     const closed = await shifts.closeShiftAction({ countedCash: 0 });
     expect(closed.ok).toBe(true);
   });
 
   it("Activity lists sessions and cash in plain English", async () => {
     as(admin);
-    const log = await listActivityAction({ type: "sessions", userId: cashier.id });
-    const text = log.entries.map((e) => `${e.title}: ${e.summary}`).join("\n");
+    const log = [
+      ...(await listActivityAction({ type: "sessions", userId: cashier.id })).entries,
+      ...(await listActivityAction({ type: "sessions", userId: admin.id })).entries,
+    ];
+    const text = log.map((e) => `${e.title}: ${e.summary}`).join("\n");
     process.stdout.write(`\n----- activity: sessions -----\n${text}\n`);
     expect(text).toMatch(/Session started: .* started a session with AED 200\.00/);
     expect(text).toMatch(/Cash put in: .* put AED 50\.00 into the drawer/);
     expect(text).toMatch(/Cash taken out: .* took AED 30\.00 out of the drawer/);
-    expect(text).toMatch(/Session closed: .* Cash was short by AED 5\.00/);
+    expect(text).toMatch(new RegExp(`Session closed: ${admin.name}.* Cash was short by AED 5\\.00`));
   });
 
   it("reports put a 2 AM bill on the evening before (SQL = app business day)", async () => {

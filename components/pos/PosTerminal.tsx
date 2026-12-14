@@ -746,7 +746,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
 
       {/* Totals + actions — compact sticky footer */}
       <div className="shrink-0 border-t px-2.5 py-2 space-y-1.5 bg-muted/40">
-        <SessionBar shift={shift} state={shiftState} onStart={() => setStartSessionOpen(true)} />
+        <SessionBar shift={shift} state={shiftState} onStart={() => setStartSessionOpen(true)} isAdmin={isAdmin} />
         <StartSessionDialog
           open={startSessionOpen}
           onOpenChange={setStartSessionOpen}
