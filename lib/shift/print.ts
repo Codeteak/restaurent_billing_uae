@@ -1,6 +1,6 @@
 import type { ShopSettingsDTO } from "@/lib/types";
 import { CHARS_PER_LINE } from "@/lib/print/types";
-import { columns } from "@/lib/print/templates";
+import { MONEY_WIDTH, columns, wrapText } from "@/lib/print/templates";
 import { formatBusinessDate, formatDubai } from "@/lib/timezone";
 import type { ShiftReportData } from "./ledger";
 
@@ -11,6 +11,18 @@ const center = (w: number, t: string) => {
   return " ".repeat(pad) + s;
 };
 const rule = (w: number, c = "-") => c.repeat(w);
+
+/** Text wrapped to the paper, later lines indented — never cut, never wider than the paper. */
+const wrapped = (w: number, text: string, indent = "  ") =>
+  wrapText(text, w).flatMap((line, i) => (i === 0 ? [line] : wrapText(line, w - indent.length).map((x) => indent + x)));
+
+/** Label on the left (wrapped if long), amount on the right of the first line. */
+function amountRow(L: string[], w: number, label: string, value: string) {
+  const lw = Math.max(8, w - MONEY_WIDTH - 1);
+  const parts = wrapText(label, lw);
+  L.push(columns(w, parts[0] ?? "", value));
+  for (const p of wrapText(parts.slice(1).join(" "), lw - 2)) L.push("  " + p);
+}
 
 /** "Over 2.00" / "Short 5.00" / "Exact". */
 export function varianceLabel(v: number | null): string {
@@ -28,8 +40,12 @@ export function renderShiftSlip(r: ShiftReportData, settings: ShopSettingsDTO): 
   L.push(center(w, r.status === "CLOSED" ? "SESSION CLOSING REPORT" : "SESSION REPORT (OPEN)"));
   L.push(center(w, formatBusinessDate(r.businessDate)));
   L.push(rule(w));
-  L.push(`Opened: ${formatDubai(new Date(r.openedAt), "dd MMM HH:mm")} ${r.openedBy}`.slice(0, w));
-  if (r.closedAt) L.push(`Closed: ${formatDubai(new Date(r.closedAt), "dd MMM HH:mm")} ${r.closedBy ?? ""}`.slice(0, w));
+  const who = (label: string, at: string, name: string) => {
+    L.push(columns(w, label, formatDubai(new Date(at), "dd MMM HH:mm"), 12));
+    for (const x of wrapText(`by ${name}`, w - 2)) L.push("  " + x);
+  };
+  who("Opened", r.openedAt, r.openedBy);
+  if (r.closedAt) who("Closed", r.closedAt, r.closedBy ?? "");
   L.push(rule(w));
   row("Bills", String(r.bills.count));
   if (r.bills.voided) row("Voided bills", String(r.bills.voided));
@@ -62,12 +78,12 @@ export function renderShiftSlip(r: ShiftReportData, settings: ShopSettingsDTO): 
     L.push(rule(w));
     L.push("CASH IN / OUT");
     for (const mv of r.movements) {
-      row(`${formatDubai(new Date(mv.at), "HH:mm")} ${mv.type === "IN" ? "In" : "Out"} ${mv.reason}`, mv.type === "IN" ? mv.amount : -mv.amount);
+      amountRow(L, w, `${formatDubai(new Date(mv.at), "HH:mm")} ${mv.type === "IN" ? "In" : "Out"} ${mv.reason}`, m(mv.type === "IN" ? mv.amount : -mv.amount));
     }
   }
   if (r.closingNote) {
     L.push(rule(w));
-    L.push(`Note: ${r.closingNote}`.slice(0, w * 2));
+    L.push(...wrapped(w, `Note: ${r.closingNote}`));
   }
   L.push(rule(w));
   L.push(center(w, `Printed ${formatDubai(new Date(), "dd MMM HH:mm")}`));
@@ -112,8 +128,8 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
   L.push(rule(w));
   row("Bills", String(s.orderCount));
   row("Gross sales", s.grossSales);
-  if (Number(s.discountTotal)) row(`  after discounts (${s.discountCount})`, s.discountTotal);
-  row(`Returns (${s.returnsCount})`, s.returnsTotal ? `-${s.returnsTotal}` : "0.00");
+  if (Number(s.discountTotal)) row(`  Discounts given (${s.discountCount})`, s.discountTotal);
+  row(`Returns (${s.returnsCount})`, Number(s.returnsTotal) ? `-${s.returnsTotal}` : "0.00");
   row("NET SALES", s.netSales);
   row("  VAT incl.", s.totalVat);
   if (Number(s.packagingGross)) row("  Packaging", s.packagingGross);
@@ -124,7 +140,7 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
   L.push(`SESSIONS (${d.sessions.length})`);
   for (const r of d.sessions) {
     L.push(
-      `${formatDubai(new Date(r.openedAt), "HH:mm")}-${r.closedAt ? formatDubai(new Date(r.closedAt), "HH:mm") : "open"} ${r.openedBy}`.slice(0, w)
+      ...wrapped(w, `${formatDubai(new Date(r.openedAt), "HH:mm")}-${r.closedAt ? formatDubai(new Date(r.closedAt), "HH:mm") : "open"} ${r.openedBy}`)
     );
     row("  Opening cash", r.openingCash);
     row("  Expected cash", r.cash.expected);
@@ -138,7 +154,7 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
   }
   L.push(rule(w));
   row("Total counted cash", d.totals.countedCash);
-  row("Total difference", varianceLabel(d.totals.variance));
+  row("Total difference", d.totals.variance == null ? "Not counted" : varianceLabel(d.totals.variance));
   row("Total card", d.totals.cardNet);
   if (d.outsideCash || d.outsideCard) {
     row("Outside sessions cash", d.outsideCash);

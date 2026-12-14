@@ -3,7 +3,7 @@ import { formatModifier } from "@/lib/modifiers";
 import { CHARS_PER_LINE, isNarrowPaper, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
-const MONEY_WIDTH = 10; // e.g. " 99999.99"
+export const MONEY_WIDTH = 10; // e.g. " 99999.99"
 
 function money(value: number | string): string {
   const n = Number(value);
@@ -15,7 +15,8 @@ function clip(text: string, max: number): string {
   if (max <= 0) return "";
   if (t.length <= max) return t;
   if (max <= 1) return t.slice(0, max);
-  return `${t.slice(0, max - 1)}…`;
+  // ASCII "." — a "…" becomes "..." on thermal printers and would overflow the line
+  return `${t.slice(0, max - 1)}.`;
 }
 
 /** Left/right columns that NEVER exceed `width` — right column reserved for prices. */
@@ -44,7 +45,7 @@ function divider(width: number, char = "-") {
 }
 
 /** Wrap without overflowing; prefers spaces, else hard-break. */
-function wrapText(text: string, width: number): string[] {
+export function wrapText(text: string, width: number): string[] {
   const raw = (text || "").trim();
   if (!raw) return [];
   if (raw.length <= width) return [raw];
