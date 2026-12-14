@@ -466,10 +466,10 @@ describe("B. Volume: 400 orders × 1–26 lines, 12 tills in parallel", () => {
     const [raw] = await prisma.$queryRaw<Array<{ gross: string; vat: string; n: bigint }>>`
       SELECT COALESCE(SUM("grandTotal"),0)::text AS gross, COALESCE(SUM("totalTax"),0)::text AS vat, COUNT(*)::bigint AS n
       FROM "Order" WHERE status <> 'VOID'
-        AND to_char(("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai','YYYYMMDD') = ${today}`;
+        AND to_char((("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours','YYYYMMDD') = ${today}`;
     const [rawRet] = await prisma.$queryRaw<Array<{ total: string; vat: string }>>`
       SELECT COALESCE(SUM("grandTotal"),0)::text AS total, COALESCE(SUM("totalTax"),0)::text AS vat
-      FROM "Return" WHERE to_char(("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai','YYYYMMDD') = ${today}`;
+      FROM "Return" WHERE to_char((("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours','YYYYMMDD') = ${today}`;
     const k = fresh.kpis;
     expect(F(k.grossSales)).toBe(F(raw.gross));
     expect(k.orderCount).toBe(Number(raw.n));

@@ -24,7 +24,8 @@
     "audit:vat": "tsx scripts/audit-production-vat.ts",
     "audit:vat:gaps": "tsx scripts/audit-vat-gaps-pass3.ts",
     "db:backfill-summary": "node scripts/backfill-daily-summary.mjs",
-    "print:bridge": "node scripts/print-bridge.mjs"
+    "print:bridge": "node scripts/print-bridge.mjs",
+    "demo:forgot-close": "vitest run -c vitest.demo.config.ts tests/demo/forgot-close.demo.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

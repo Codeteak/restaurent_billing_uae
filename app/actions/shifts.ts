@@ -12,6 +12,7 @@ import {
   blindReport,
   buildShiftReport,
   lockOpenShift,
+  OLD_SHIFT_OPEN,
   ONLY_ADMIN_CLOSES,
   writeLedger,
   type ShiftReportData,
@@ -150,6 +151,7 @@ export async function openShiftAction(input: unknown) {
     const now = new Date();
     const shift = await prisma.$transaction(async (tx) => {
       const open = await tx.shift.findFirst({ where: { status: "OPEN" }, include: { openedBy: { select: { name: true } } } });
+      if (open && open.businessDate !== dubaiDateKey(now)) throw new Error(`SHIFT:${OLD_SHIFT_OPEN}`);
       if (open) throw new Error(`SHIFT:A session is already open (started by ${open.openedBy.name})`);
       const created = await tx.shift.create({
         data: {

@@ -1,6 +1,9 @@
 /**
  * Backfill DailySalesSummary from Order + Return history.
  * Usage: node scripts/backfill-daily-summary.mjs
+ *
+ * Business day = 05:00 → 05:00 Dubai (same as the app). The in-app Reports → Recalculate
+ * does the same for a chosen range; this rebuilds every day and removes days with no sales.
  */
 import { PrismaClient } from "@prisma/client";
 
@@ -15,7 +18,7 @@ function num(v) {
 async function main() {
   const [orderDays, returnDays] = await Promise.all([
     prisma.$queryRaw`
-      SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - INTERVAL '5 hours', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
@@ -26,12 +29,14 @@ async function main() {
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeTax" * 100) ELSE 0 END), 0)::bigint AS extra_v_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."discountGross" * 100) ELSE 0 END), 0)::bigint AS discount_fils,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."discountGross" > 0)::int AS discount_orders
       FROM "Order" o
       GROUP BY 1
     `,
     prisma.$queryRaw`
-      SELECT to_char((r."createdAt" AT TIME ZONE 'UTC') + INTERVAL '4 hours', 'YYYYMMDD') AS date_key,
+      SELECT to_char(((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - INTERVAL '5 hours', 'YYYYMMDD') AS date_key,
              COUNT(*)::int AS returns_count,
              COALESCE(SUM(ROUND(ABS(r."grandTotal") * 100)), 0)::bigint AS returns_fils,
              COALESCE(SUM(ROUND(ABS(r."totalTax") * 100)), 0)::bigint AS returns_vat_fils,
@@ -63,6 +68,8 @@ async function main() {
       packagingVatFils: num(row.pack_v_fils),
       extraGrossFils: num(row.extra_g_fils),
       extraVatFils: num(row.extra_v_fils),
+      discountFils: num(row.discount_fils),
+      discountOrders: num(row.discount_orders),
     });
   }
   for (const row of returnDays) {
@@ -81,6 +88,8 @@ async function main() {
       packagingVatFils: 0,
       extraGrossFils: 0,
       extraVatFils: 0,
+      discountFils: 0,
+      discountOrders: 0,
     };
     cur.returnsCount = num(row.returns_count);
     cur.returnsTotalFils = num(row.returns_fils);
@@ -91,6 +100,10 @@ async function main() {
     cur.extraVatFils += num(row.extra_v_fils);
     byKey.set(row.date_key, cur);
   }
+
+  // Days that no longer have any sale (e.g. moved by the 5 AM business day) must not linger
+  const removed = await prisma.dailySalesSummary.deleteMany({ where: { dateKey: { notIn: [...byKey.keys()] } } });
+  if (removed.count) console.log("removed", removed.count, "empty day(s)");
 
   let n = 0;
   for (const [dateKey, v] of byKey) {
