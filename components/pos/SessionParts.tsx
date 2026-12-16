@@ -89,7 +89,15 @@ export function StartSessionDialog({
 }) {
   const [cash, setCash] = useState("");
   const [note, setNote] = useState("");
+  /** Opening cash is not what the last session closed with: ask once before starting. */
+  const [confirming, setConfirming] = useState(false);
   const [pending, start] = useTransition();
+  const entered = parseAed(cash);
+  const diff = lastClosed && !Number.isNaN(entered) ? Math.round((entered - lastClosed.countedCash) * 100) / 100 : 0;
+  const change = (o: boolean) => {
+    setConfirming(false);
+    onOpenChange(o);
+  };
   const submit = () =>
     start(async () => {
       const n = parseAed(cash);
@@ -97,8 +105,13 @@ export function StartSessionDialog({
         toast.error("Count the cash in the drawer and enter it (0 if empty)");
         return;
       }
+      if (diff !== 0 && !confirming) {
+        setConfirming(true);
+        return;
+      }
       const res = await openShiftAction({ openingCash: n, note: note || null });
       if (!res.ok) {
+        setConfirming(false);
         toast.error(res.error);
         announceShiftChange();
         return;
@@ -106,57 +119,85 @@ export function StartSessionDialog({
       toast.success(`Session started with ${formatCurrency(n)} in the drawer`);
       setCash("");
       setNote("");
-      onOpenChange(false);
+      change(false);
       announceShiftChange();
     });
   return (
-    <Dialog open={open} onOpenChange={(o) => !pending && onOpenChange(o)}>
+    <Dialog open={open} onOpenChange={(o) => !pending && change(o)}>
       <DialogContent className="max-w-sm">
-        <DialogHeader>
-          <DialogTitle>Start session</DialogTitle>
-          <DialogDescription>
-            Count the cash in the drawer before the first bill. Bills can only be made while a session is open.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="open-cash">
-            Opening cash in drawer (AED)
-          </label>
-          <Input
-            id="open-cash"
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="0.01"
-            className="h-12 text-lg"
-            placeholder="0.00"
-            autoFocus
-            value={cash}
-            onChange={(e) => setCash(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submit()}
-          />
-          {lastClosed && (
-            <p className="text-xs text-muted-foreground">
-              Last session closed {formatDubai(new Date(lastClosed.closedAt), "dd MMM HH:mm")} with{" "}
-              {formatCurrency(lastClosed.countedCash)} counted.
-            </p>
-          )}
-          <Input
-            className="h-11"
-            placeholder="Note (optional)"
-            value={note}
-            maxLength={300}
-            onChange={(e) => setNote(e.target.value)}
-          />
-        </div>
-        <DialogFooter className="flex-row gap-2 sm:justify-end">
-          <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={pending} onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button className="h-11 flex-1 sm:flex-none bg-emerald-700 hover:bg-emerald-800" disabled={pending} onClick={submit}>
-            {pending ? "Starting…" : "Start session"}
-          </Button>
-        </DialogFooter>
+        {confirming && lastClosed ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>The cash is different from last time. Is it correct?</DialogTitle>
+              <DialogDescription>
+                There is {formatCurrency(Math.abs(diff))} {diff < 0 ? "less" : "more"} than when the last session closed.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="rounded-md border p-3 text-sm">
+              <Row
+                label={`Last closed ${formatDubai(new Date(lastClosed.closedAt), "dd MMM, h:mm a")}`}
+                value={formatCurrency(lastClosed.countedCash)}
+              />
+              <Row label="You entered now" value={formatCurrency(entered)} strong />
+            </div>
+            <DialogFooter className="flex-row gap-2 sm:justify-end">
+              <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={pending} onClick={() => setConfirming(false)}>
+                Count again
+              </Button>
+              <Button className="h-11 flex-1 sm:flex-none bg-emerald-700 hover:bg-emerald-800" disabled={pending} onClick={submit}>
+                {pending ? "Starting…" : "Yes, start"}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Start session</DialogTitle>
+              <DialogDescription>
+                Count the cash in the drawer before the first bill. Bills can only be made while a session is open.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <label className="text-sm font-medium" htmlFor="open-cash">
+                Opening cash in drawer (AED)
+              </label>
+              <Input
+                id="open-cash"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                className="h-12 text-lg"
+                placeholder="0.00"
+                autoFocus
+                value={cash}
+                onChange={(e) => setCash(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submit()}
+              />
+              {lastClosed && (
+                <p className="text-xs text-muted-foreground">
+                  Last session closed {formatDubai(new Date(lastClosed.closedAt), "dd MMM HH:mm")} with{" "}
+                  {formatCurrency(lastClosed.countedCash)} counted.
+                </p>
+              )}
+              <Input
+                className="h-11"
+                placeholder="Note (optional)"
+                value={note}
+                maxLength={300}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </div>
+            <DialogFooter className="flex-row gap-2 sm:justify-end">
+              <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={pending} onClick={() => change(false)}>
+                Cancel
+              </Button>
+              <Button className="h-11 flex-1 sm:flex-none bg-emerald-700 hover:bg-emerald-800" disabled={pending} onClick={submit}>
+                {pending ? "Starting…" : "Start session"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
