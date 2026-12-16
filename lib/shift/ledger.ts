@@ -41,9 +41,10 @@ export function shiftErrorForNewBill(shift: Pick<OpenShiftRef, "businessDate"> |
 }
 
 /**
- * A bill from before the open session changes its cash amount. The cash may already have
- * been in the drawer at the opening count (then adding it again makes the drawer look
- * short), so the user is asked instead of guessing. Thrown inside the bill transaction.
+ * A bill from before the open session changes its cash or card amount. The cash may already
+ * have been in the drawer at the opening count (adding it again makes the drawer look
+ * short), and an old card bill may be corrected without using the card machine today, so
+ * the user is asked instead of guessing. Thrown inside the bill transaction.
  */
 export class DrawerQuestionError extends Error {
   constructor(public readonly question: DrawerQuestion) {
@@ -52,17 +53,19 @@ export class DrawerQuestionError extends Error {
 }
 export type DrawerQuestion = {
   orderNumber: string;
-  /** AED, signed: + cash would go into the drawer, − come out of it. */
+  /** CASH when the drawer would change (also card ↔ cash), CARD when only the card total would. */
+  method: PaymentMethod;
+  /** AED, signed: + money would come in, − go out. */
   amount: number;
   sessionStartedAt: string;
 };
 export type DrawerAnswer = "NOW" | "NO_CHANGE";
-export const DRAWER_UNCHANGED = "Paid before this session - drawer not changed";
+export const DRAWER_UNCHANGED = "Earlier bill corrected - this session not changed";
 
 /**
- * Which session the rows of a bill change belong to. Same session, no session, or no cash
- * change: the open session. Older bill with a cash change: NOW = the open session,
- * NO_CHANGE = no session (the opening count already had it right).
+ * Which session the rows of a bill change belong to. Same session, no session, or no money
+ * change: the open session. Older bill with a money change: NOW = the open session,
+ * NO_CHANGE = no session (its cash and card totals are already right).
  */
 export function resolveLedgerShift(input: {
   shift: OpenShiftRef | null;
@@ -71,14 +74,17 @@ export function resolveLedgerShift(input: {
   answer?: DrawerAnswer;
 }): { shiftId: string | null; rows: LedgerRow[]; unchanged: boolean } {
   const { shift, order, rows, answer } = input;
-  const cashFils = rows.filter((r) => r.method === "CASH").reduce((s, r) => s + r.amountFils, 0);
-  if (!shift || order.shiftId === shift.id || cashFils === 0) {
+  const total = (m: PaymentMethod) => rows.filter((r) => r.method === m).reduce((s, r) => s + r.amountFils, 0);
+  const method: PaymentMethod = total("CASH") !== 0 ? "CASH" : "CARD";
+  const fils = total(method);
+  if (!shift || order.shiftId === shift.id || fils === 0) {
     return { shiftId: shift?.id ?? null, rows, unchanged: false };
   }
   if (!answer) {
     throw new DrawerQuestionError({
       orderNumber: order.orderNumber,
-      amount: cashFils / 100,
+      method,
+      amount: fils / 100,
       sessionStartedAt: shift.openedAt.toISOString(),
     });
   }

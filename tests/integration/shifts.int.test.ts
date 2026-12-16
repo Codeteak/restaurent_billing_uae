@@ -236,13 +236,15 @@ describe("sessions and the cash drawer", () => {
       await start(0);
       const old = await mk("CARD", [line("BB-01", 1)]); // 39 by card (really paid in cash)
       const oldCash = await mk("CASH", [line("DR-01", 1)]); // 5 cash
+      const oldCard = await mk("CARD", [line("BB-01", 2)]); // 78 card
+      const oldCard2 = await mk("CARD", [line("FR-02", 1)]); // 16 card
       await closeExact();
 
       as(cashier);
       const id = await start(115); // the 39 is already inside the 115
       const toCash = { ...bill("CASH", [line("BB-01", 1)]), orderId: old.id };
       const ask = await editOrderAction(toCash);
-      expect(ask).toMatchObject({ ok: false, drawerQuestion: { amount: 39, orderNumber: old.orderNumber } });
+      expect(ask).toMatchObject({ ok: false, drawerQuestion: { method: "CASH", amount: 39, orderNumber: old.orderNumber } });
       expect((await prisma.order.findUniqueOrThrow({ where: { id: old.id } })).paymentMethod).toBe("CARD"); // rolled back
       expect(await prisma.orderItem.count({ where: { orderId: old.id } })).toBe(1);
 
@@ -264,6 +266,22 @@ describe("sessions and the cash drawer", () => {
       expect((await voidOrderAction({ orderId: oldCash.id, reason: "Test bill", drawer: "NO_CHANGE" })).ok).toBe(true);
       expect(await expected()).toBe(154);
 
+      // Older CARD bill corrected: today's card total must keep matching the card machine
+      const cardNet = async () => {
+        as(admin);
+        const r = await shifts.getShiftReportAction();
+        return r.ok ? r.report!.card.net : NaN;
+      };
+      const cardBefore = await cardNet();
+      const less = { ...bill("CARD", [line("BB-01", 1)]), orderId: oldCard.id };
+      expect(await editOrderAction(less)).toMatchObject({ ok: false, drawerQuestion: { method: "CARD", amount: -39 } });
+      expect((await editOrderAction({ ...less, drawer: "NO_CHANGE" })).ok).toBe(true);
+      expect(await cardNet()).toBe(cardBefore);
+      expect(await voidOrderAction({ orderId: oldCard2.id, reason: "Wrong bill" })).toMatchObject({ ok: false, drawerQuestion: { method: "CARD", amount: -16 } });
+      expect((await voidOrderAction({ orderId: oldCard2.id, reason: "Wrong bill", drawer: "NOW" })).ok).toBe(true);
+      expect(await cardNet()).toBe(cardBefore - 16); // really refunded on the machine today
+      expect(await expected()).toBe(154); // cash untouched
+
       // No question: a bill of this session, or an old bill whose cash does not change
       const own = await mk("CARD", [line("FR-02", 1)]); // 16 card
       expect((await editOrderAction({ ...bill("CASH", [line("FR-02", 1)]), orderId: own.id })).ok).toBe(true);
@@ -280,10 +298,10 @@ describe("sessions and the cash drawer", () => {
 
       as(admin);
       const d = await shifts.getDailyClosingAction({ date: dubaiYmd() });
-      expect(d.outside.some((e) => e.amount === 39 && e.reason?.startsWith("Paid before this session"))).toBe(true);
+      expect(d.outside.some((e) => e.amount === 39 && e.reason?.startsWith("Earlier bill corrected"))).toBe(true);
       if (d.check.applicable) expect(d.check.ok).toBe(true);
       const log = (await listActivityAction({ type: "edits", userId: admin.id })).entries;
-      expect(log.some((e) => e.details.some((x) => x.startsWith("Drawer cash not changed")))).toBe(true);
+      expect(log.some((e) => e.details.some((x) => x.startsWith("Earlier bill: the open session")))).toBe(true);
     });
   });
 

@@ -80,7 +80,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   const defaultCategorySet = useRef(false);
   /** Set synchronously on submit — blocks a second Ctrl+Enter / tap before `pending` renders. */
   const submittingRef = useRef(false);
-  /** Older bill, cash amount changed: is the cash moving now? (asked by the server) */
+  /** Older bill, cash or card amount changed: is the money moving now? (asked by the server) */
   const [drawerQuestion, setDrawerQuestion] = useState<DrawerQuestion | null>(null);
   /** Latest submitBill for the Ctrl+Enter listener (registered once). */
   const submitRef = useRef<() => void>(() => {});

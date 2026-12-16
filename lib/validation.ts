@@ -411,8 +411,8 @@ export const createOrderSchema = z.object({
 });
 
 /**
- * Bill from before the open session, cash amount changes: is cash moving NOW, or was
- * the drawer already right when the session started (NO_CHANGE)?
+ * Bill from before the open session, its money changes: is it moving NOW, or is the
+ * session's cash / card total already right (NO_CHANGE)?
  */
 const drawerAnswer = z.enum(["NOW", "NO_CHANGE"]).optional();
 

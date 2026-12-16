@@ -135,7 +135,7 @@ export function OrdersClient() {
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
-  /** Void of a cash bill from before this session: is the cash given back now? */
+  /** Void of a bill from before this session: is the money given back now? */
   const [drawerQuestion, setDrawerQuestion] = useState<DrawerQuestion | null>(null);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});

@@ -457,7 +457,7 @@ export function CloseSessionDialog({
   );
 }
 
-/** Asked when a bill from before this session changes its cash amount (see resolveLedgerShift). */
+/** Asked when a bill from before this session changes its cash or card amount (see resolveLedgerShift). */
 export function DrawerQuestionDialog({
   question,
   onAnswer,
@@ -470,36 +470,47 @@ export function DrawerQuestionDialog({
   if (!question) return null;
   const amount = formatCurrency(Math.abs(question.amount));
   const into = question.amount > 0;
+  const card = question.method === "CARD";
+  const text = card
+    ? {
+        title: into ? `Are you charging ${amount} on the card machine now?` : `Are you refunding ${amount} on the card machine now?`,
+        why: "The right answer keeps today's card total the same as the card machine.",
+        no: "No, only correct the bill",
+        noHint: "The card machine is not used now. Today's card total stays the same.",
+        yes: into ? "Yes, charging the card now" : "Yes, refunding the card now",
+        yesHint: into ? "The customer is paying this by card now." : "This money goes back to the customer's card now.",
+      }
+    : {
+        title: into ? `Is ${amount} cash going into the drawer now?` : `Is ${amount} cash coming out of the drawer now?`,
+        why: "The right answer keeps the drawer count correct.",
+        no: "No, do not change the drawer",
+        noHint: into
+          ? "The customer paid before. This cash was already counted when the session started."
+          : "No cash is being given back now. The count at the start was already right.",
+        yes: into ? "Yes, cash is going in now" : "Yes, cash is coming out now",
+        yesHint: into ? "The customer is paying this cash now." : "You are taking this cash out of the drawer now.",
+      };
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>
-            {into ? `Is ${amount} cash going into the drawer now?` : `Is ${amount} cash coming out of the drawer now?`}
-          </DialogTitle>
+          <DialogTitle>{text.title}</DialogTitle>
           <DialogDescription>
             Bill {question.orderNumber} is older than this session, which started{" "}
-            {formatDubai(new Date(question.sessionStartedAt), "dd MMM, h:mm a")}. The right answer keeps the drawer count
-            correct.
+            {formatDubai(new Date(question.sessionStartedAt), "dd MMM, h:mm a")}. {text.why}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
           <Button variant="outline" className="h-auto min-h-14 justify-start whitespace-normal py-2 text-left" onClick={() => onAnswer("NO_CHANGE")}>
             <span>
-              <b className="block">No, do not change the drawer</b>
-              <span className="text-xs text-muted-foreground">
-                {into
-                  ? "The customer paid before. This cash was already counted when the session started."
-                  : "No cash is being given back now. The count at the start was already right."}
-              </span>
+              <b className="block">{text.no}</b>
+              <span className="text-xs text-muted-foreground">{text.noHint}</span>
             </span>
           </Button>
           <Button variant="outline" className="h-auto min-h-14 justify-start whitespace-normal py-2 text-left" onClick={() => onAnswer("NOW")}>
             <span>
-              <b className="block">{into ? "Yes, cash is going in now" : "Yes, cash is coming out now"}</b>
-              <span className="text-xs text-muted-foreground">
-                {into ? "The customer is paying this cash now." : "You are taking this cash out of the drawer now."}
-              </span>
+              <b className="block">{text.yes}</b>
+              <span className="text-xs text-muted-foreground">{text.yesHint}</span>
             </span>
           </Button>
         </div>

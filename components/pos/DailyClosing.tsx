@@ -233,9 +233,9 @@ export function DailyClosing() {
 
           {data.outside.length > 0 && (
             <div className="rounded-xl border p-3 text-sm">
-              <div className="font-semibold">Money moved while no session was open</div>
+              <div className="font-semibold">Changes outside the session counts</div>
               <p className="text-xs text-muted-foreground mb-2">
-                Not in any drawer count above. Cash {fc(data.outsideCash)} · Card {fc(data.outsideCard)}
+                No session was open, or an earlier bill was corrected. Not in any count above. Cash {fc(data.outsideCash)} · Card {fc(data.outsideCard)}
               </p>
               {data.outside.map((e, i) => (
                 <div key={i} className="flex justify-between gap-2 py-0.5">

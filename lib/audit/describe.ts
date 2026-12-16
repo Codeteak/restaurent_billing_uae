@@ -281,7 +281,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       const made = madeLine(before);
       if (made) details.push(made);
       details.push(...describeEditChanges(before, after));
-      if (after.drawerUnchanged === true) details.push("Drawer cash not changed: it was already right when the session started");
+      if (after.drawerUnchanged === true) details.push("Earlier bill: the open session's cash and card totals were not changed");
       const was = itemList(before.items);
       const now = itemList(after.items);
       if (was && now && was !== now) details.push(`Items before: ${was}`);
@@ -309,7 +309,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       }
       if (discountText(before.discount)) details.push(`Discount on this bill: ${discountText(before.discount)}`);
       if (before.paymentMethod) details.push(`Was paid by ${payLabel(before.paymentMethod).toLowerCase()}`);
-      if (after.drawerUnchanged === true) details.push("Drawer cash not changed: it was already right when the session started");
+      if (after.drawerUnchanged === true) details.push("Earlier bill: the open session's cash and card totals were not changed");
       const made = madeLine(before);
       if (made) details.push(made);
       if (str(before.customerName)) details.push(`Customer: ${str(before.customerName)}`);
