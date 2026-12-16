@@ -151,8 +151,17 @@ describe("sessions and the cash drawer", () => {
 
   it("cashier closes with AED 280 counted (blind) → short 5.00; report is frozen", async () => {
     as(cashier);
-    const r = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice" });
+    // Accepting a difference straight away is refused: the first count is always checked again
+    const first = await shifts.closeShiftAction({ countedCash: 270, note: "Short", acceptDifference: true });
+    expect(first).toMatchObject({ ok: false, mismatch: true });
+    expect(JSON.stringify(first)).not.toMatch(/285|15|5\.00/); // never says by how much
+    expect((await shifts.getCurrentShiftAction()).shift?.id).toBe(shiftId); // still open
+    expect(await shifts.closeShiftAction({ countedCash: 280 })).toMatchObject({ ok: false, mismatch: true });
+    const noReason = await shifts.closeShiftAction({ countedCash: 280, acceptDifference: true });
+    expect(noReason).toMatchObject({ ok: false, error: "Write why the cash is different" });
+    const r = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice", acceptDifference: true });
     if (!r.ok) throw new Error(r.error);
+    expect(r.report.earlierCounts).toEqual([270]);
     expect(r.report).toMatchObject({ status: "CLOSED", countedCash: 280, variance: -5 });
     expect(r.report.cash.expected).toBe(285);
     const row = await prisma.shift.findUniqueOrThrow({ where: { id: shiftId } });
@@ -160,7 +169,7 @@ describe("sessions and the cash drawer", () => {
     const slip = renderShiftSlip(r.report, { shopName: "CAFE MIZA", paperWidth: "MM_56" } as never);
     process.stdout.write(`\n----- session closing slip -----\n${slip}\n`);
     expect(slip).toMatch(/= Expected cash\s+285\.00/);
-    expect(slip).toMatch(/Difference\s+Short 5\.00/);
+    expect(slip).toMatch(/Difference\s+5\.00 LESS/);
     expect(row.closedById).toBe(cashier.id);
     // once closed, the cashier may see the full (not blind) report
     const mine = await shifts.getShiftReportAction(shiftId);
@@ -204,6 +213,80 @@ describe("sessions and the cash drawer", () => {
     if (d.check.applicable) expect(d.check.ok).toBe(true);
   });
 
+  /** The real case of 14 Dec 2026: an old card bill turned into cash after the opening count. */
+  describe("older bill: cash already in the drawer at the opening count", () => {
+    const expected = async () => {
+      as(admin);
+      const r = await shifts.getShiftReportAction();
+      if (!r.ok || !r.report) throw new Error("no report");
+      return r.report.cash.expected;
+    };
+    const start = async (cash: number) => {
+      const r = await shifts.openShiftAction({ openingCash: cash });
+      if (!r.ok) throw new Error(r.error);
+      return r.shiftId;
+    };
+    const closeExact = async () => {
+      const r = await shifts.closeShiftAction({ countedCash: await expected() });
+      expect(r.ok).toBe(true);
+    };
+
+    it("asks, changes nothing until answered, and keeps the drawer right", async () => {
+      as(cashier);
+      await start(0);
+      const old = await mk("CARD", [line("BB-01", 1)]); // 39 by card (really paid in cash)
+      const oldCash = await mk("CASH", [line("DR-01", 1)]); // 5 cash
+      await closeExact();
+
+      as(cashier);
+      const id = await start(115); // the 39 is already inside the 115
+      const toCash = { ...bill("CASH", [line("BB-01", 1)]), orderId: old.id };
+      const ask = await editOrderAction(toCash);
+      expect(ask).toMatchObject({ ok: false, drawerQuestion: { amount: 39, orderNumber: old.orderNumber } });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: old.id } })).paymentMethod).toBe("CARD"); // rolled back
+      expect(await prisma.orderItem.count({ where: { orderId: old.id } })).toBe(1);
+
+      as(admin);
+      const done = await editOrderAction({ ...toCash, drawer: "NO_CHANGE" });
+      expect(done.ok).toBe(true);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: old.id } })).paymentMethod).toBe("CASH");
+      expect(await expected()).toBe(115); // was 154 before this fix → "short 39"
+      const rows = await prisma.shiftEntry.findMany({ where: { orderId: old.id, kind: "EDIT" } });
+      expect(rows.map((r) => [r.method, Number(r.amount), r.shiftId]).sort()).toEqual([["CARD", -39, null], ["CASH", 39, null]]);
+
+      // Paid only now → the cash does go into this drawer
+      const more = await editOrderAction({ ...bill("CASH", [line("BB-01", 2)]), orderId: old.id, drawer: "NOW" });
+      expect(more.ok).toBe(true);
+      expect(await expected()).toBe(154);
+
+      // Same for cancelling an old cash bill
+      expect(await voidOrderAction({ orderId: oldCash.id, reason: "Test bill" })).toMatchObject({ ok: false, drawerQuestion: { amount: -5 } });
+      expect((await voidOrderAction({ orderId: oldCash.id, reason: "Test bill", drawer: "NO_CHANGE" })).ok).toBe(true);
+      expect(await expected()).toBe(154);
+
+      // No question: a bill of this session, or an old bill whose cash does not change
+      const own = await mk("CARD", [line("FR-02", 1)]); // 16 card
+      expect((await editOrderAction({ ...bill("CASH", [line("FR-02", 1)]), orderId: own.id })).ok).toBe(true);
+      expect(await expected()).toBe(170);
+      expect((await editOrderAction({ ...bill("CASH", [line("BB-01", 2)]), customerName: "Renamed", orderId: old.id })).ok).toBe(true);
+
+      // 15 Dec case: 148 taken, not entered → asked to recount; entering it makes the close exact
+      as(cashier);
+      expect(await shifts.closeShiftAction({ countedCash: 22 })).toMatchObject({ ok: false, mismatch: true });
+      expect((await shifts.cashMoveAction({ type: "OUT", amount: 148, reason: "Owner took cash" })).ok).toBe(true);
+      const closed = await shifts.closeShiftAction({ countedCash: 22 });
+      if (!closed.ok) throw new Error(closed.error);
+      expect(closed.report).toMatchObject({ id, variance: 0, earlierCounts: [22] });
+
+      as(admin);
+      const d = await shifts.getDailyClosingAction({ date: dubaiYmd() });
+      expect(d.outside.some((e) => e.amount === 39 && e.reason?.startsWith("Paid before this session"))).toBe(true);
+      if (d.check.applicable) expect(d.check.ok).toBe(true);
+      const log = (await listActivityAction({ type: "edits", userId: admin.id })).entries;
+      expect(log.some((e) => e.details.some((x) => x.startsWith("Drawer cash not changed")))).toBe(true);
+    });
+  });
+
   it("a session left open from an earlier day blocks new bills until closed", async () => {
     const y = dubaiDateKey(addDubaiDays(new Date(), -1));
     const old = await prisma.shift.create({ data: { businessDate: y, openedById: admin.id, openingCash: 0 } });
@@ -225,9 +308,10 @@ describe("sessions and the cash drawer", () => {
     const text = log.map((e) => `${e.title}: ${e.summary}`).join("\n");
     process.stdout.write(`\n----- activity: sessions -----\n${text}\n`);
     expect(text).toMatch(/Session started: .* started a session with AED 200\.00/);
+    expect(text).toMatch(/Cash counted, did not match: .* counted AED 270\.00 at closing/);
     expect(text).toMatch(/Cash put in: .* put AED 50\.00 into the drawer/);
     expect(text).toMatch(/Cash taken out: .* took AED 30\.00 out of the drawer/);
-    expect(text).toMatch(new RegExp(`Session closed: ${cashier.name}.* Cash was short by AED 5\\.00`));
+    expect(text).toMatch(new RegExp(`Session closed: ${cashier.name}.* Cash was AED 5\\.00 less than expected`));
   });
 
   it("reports put a 2 AM bill on the evening before (SQL = app business day)", async () => {

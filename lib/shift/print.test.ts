@@ -46,7 +46,7 @@ describe("session closing slip (thermal printer)", () => {
       const text = lines.join("\n");
       expect(text).toMatch(/= Expected cash\s+370\.10/);
       expect(text).toMatch(/Counted cash\s+372\.00/);
-      expect(text).toMatch(/Difference\s+Over 1\.90/);
+      expect(text).toMatch(/Difference\s+1\.90 MORE/);
       expect(text).toMatch(/= Card total\s+99\.00/);
       expect(text).toMatch(/Out Paid the.*-1234\.50/);
       // long reasons and notes wrap: every word is still on the slip
@@ -85,7 +85,7 @@ describe("session closing slip (thermal printer)", () => {
       expect(text).toMatch(/Discounts \(1\)\s+-3\.90/);
       expect(text).toMatch(/NET SALES\s+144\.10/);
       expect(text).not.toContain("-0.00");
-      expect(text).toMatch(/Total difference\s+Over 1\.90/);
+      expect(text).toMatch(/Total difference\s+1\.90 MORE/);
     }
   });
 });

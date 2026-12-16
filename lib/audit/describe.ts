@@ -281,6 +281,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       const made = madeLine(before);
       if (made) details.push(made);
       details.push(...describeEditChanges(before, after));
+      if (after.drawerUnchanged === true) details.push("Drawer cash not changed: it was already right when the session started");
       const was = itemList(before.items);
       const now = itemList(after.items);
       if (was && now && was !== now) details.push(`Items before: ${was}`);
@@ -308,6 +309,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       }
       if (discountText(before.discount)) details.push(`Discount on this bill: ${discountText(before.discount)}`);
       if (before.paymentMethod) details.push(`Was paid by ${payLabel(before.paymentMethod).toLowerCase()}`);
+      if (after.drawerUnchanged === true) details.push("Drawer cash not changed: it was already right when the session started");
       const made = madeLine(before);
       if (made) details.push(made);
       if (str(before.customerName)) details.push(`Customer: ${str(before.customerName)}`);
@@ -365,8 +367,18 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       };
     }
     case "SHIFT_CLOSE": {
+      if (after.countOnly === true) {
+        return {
+          ...base,
+          kind: "session",
+          title: "Cash counted, did not match",
+          summary: `${who} counted ${aed(after.countedCash)} at closing. It did not match, so the app asked to count again.`,
+          details: [],
+        };
+      }
       const v = num(after.variance) ?? 0;
-      const result = v === 0 ? "Cash matched exactly." : v > 0 ? `Cash was over by ${aed(v)}.` : `Cash was short by ${aed(v)}.`;
+      const result =
+        v === 0 ? "Cash matched exactly." : `Cash was ${aed(Math.abs(v))} ${v > 0 ? "more" : "less"} than expected.`;
       const details = [
         `Opening cash: ${aed(after.openingCash)}`,
         `Expected in drawer: ${aed(after.expectedCash)}`,

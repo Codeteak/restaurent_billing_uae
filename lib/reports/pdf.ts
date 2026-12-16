@@ -45,7 +45,9 @@ function differenceText(v: number | null): { text: string; color: string } {
   if (v == null) return { text: "Not counted", color: C.mute };
   const f = Math.round(v * 100);
   if (f === 0) return { text: "Exact - no difference", color: C.green };
-  return f > 0 ? { text: `Extra cash ${aed(v)}`, color: C.amber } : { text: `Short ${aed(-v)}`, color: C.red };
+  return f > 0
+    ? { text: `${aed(v)} more than expected`, color: C.amber }
+    : { text: `${aed(-v)} less than expected`, color: C.red };
 }
 
 /** One line inside a table cell; `amount` is drawn right-aligned at the cell's end. */
@@ -207,6 +209,7 @@ function sessionBlock(w: Writer, r: ShiftReportData, index: number) {
   w.kv("- Cash taken out", less(r.cash.cashOut));
   w.kv("= Cash that should be in the drawer", aed(r.cash.expected), { strong: true });
   w.kv("Cash counted at close", r.countedCash == null ? "Not counted yet" : aed(r.countedCash));
+  if (r.earlierCounts?.length) w.kv("Earlier counts that did not match", r.earlierCounts.map(aed).join(", "));
   w.kv("Difference", d.text, { strong: true, color: d.color });
   w.kv("Card total (should match the card machine)", aed(r.card.net), {
     hint: "Card bills, plus changes and cancellations of card bills, minus card refunds",

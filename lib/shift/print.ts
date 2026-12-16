@@ -24,11 +24,18 @@ function amountRow(L: string[], w: number, label: string, value: string) {
   for (const p of wrapText(parts.slice(1).join(" "), lw - 2)) L.push("  " + p);
 }
 
-/** "Over 2.00" / "Short 5.00" / "Exact". */
+/** Screen: "AED 5.00 less than expected" / "AED 2.00 more than expected" / "Exact". */
 export function varianceLabel(v: number | null): string {
   if (v == null) return "—";
   if (Math.round(v * 100) === 0) return "Exact";
-  return v > 0 ? `Over ${m(v)}` : `Short ${m(-v)}`;
+  return `AED ${m(Math.abs(v))} ${v > 0 ? "more" : "less"} than expected`;
+}
+
+/** Receipt paper: "5.00 LESS" / "2.00 MORE" / "Exact". */
+function varianceSlip(v: number | null): string {
+  if (v == null) return "-";
+  if (Math.round(v * 100) === 0) return "Exact";
+  return `${m(Math.abs(v))} ${v > 0 ? "MORE" : "LESS"}`;
 }
 
 /** Session (shift) closing slip for the receipt printer. */
@@ -64,8 +71,9 @@ export function renderShiftSlip(r: ShiftReportData, settings: ShopSettingsDTO): 
   if (r.cash.cashOut) row("- Cash out", -r.cash.cashOut);
   row("= Expected cash", r.cash.expected);
   if (r.countedCash != null) {
+    r.earlierCounts?.forEach((n, i) => row(`Count ${i + 1} (no match)`, n));
     row("Counted cash", r.countedCash);
-    row("Difference", varianceLabel(r.variance));
+    row("Difference", varianceSlip(r.variance));
   }
   L.push(rule(w));
   L.push("CARD");
@@ -146,7 +154,7 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
     row("  Expected cash", r.cash.expected);
     if (r.countedCash != null) {
       row("  Counted", r.countedCash);
-      row("  Difference", varianceLabel(r.variance));
+      row("  Difference", varianceSlip(r.variance));
     } else {
       L.push("  NOT CLOSED YET");
     }
@@ -154,7 +162,7 @@ export function renderDailyClosing(d: DailyClosingPrint, s: DaySummaryPrint, set
   }
   L.push(rule(w));
   row("Total counted cash", d.totals.countedCash);
-  row("Total difference", d.totals.variance == null ? "Not counted" : varianceLabel(d.totals.variance));
+  row("Total difference", d.totals.variance == null ? "Not counted" : varianceSlip(d.totals.variance));
   row("Total card", d.totals.cardNet);
   if (d.outsideCash || d.outsideCard) {
     row("Outside sessions cash", d.outsideCash);

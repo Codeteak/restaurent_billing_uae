@@ -5,6 +5,8 @@ import { formatModifierList } from "@/lib/modifiers";
 import { EDIT_WINDOW_HOURS, isWithinEditWindow } from "@/lib/orders/return-policy";
 import { useRouter } from "next/navigation";
 import { getCurrentUser } from "@/app/actions/auth";
+import { DrawerQuestionDialog } from "@/components/pos/SessionParts";
+import type { DrawerAnswer, DrawerQuestion } from "@/lib/shift/ledger";
 import { processReturnAction, voidOrderAction } from "@/app/actions/orders";
 import { getJson } from "@/lib/api/client";
 import type { SessionUser } from "@/lib/types";
@@ -133,6 +135,8 @@ export function OrdersClient() {
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
+  /** Void of a cash bill from before this session: is the cash given back now? */
+  const [drawerQuestion, setDrawerQuestion] = useState<DrawerQuestion | null>(null);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [pending, start] = useTransition();
@@ -353,6 +357,34 @@ export function OrdersClient() {
     setOpeningId(row.id);
     void fetchDetail(row.id);
   };
+
+  const confirmVoid = (drawer?: DrawerAnswer) =>
+    start(async () => {
+      if (!selected) return;
+      let res: Awaited<ReturnType<typeof voidOrderAction>>;
+      try {
+        res = await voidOrderAction({ orderId: selected.id, reason, drawer });
+      } catch {
+        toast.error("Connection problem — void not confirmed. Reopen the order to check.");
+        return;
+      }
+      if (!res.ok) {
+        if ("drawerQuestion" in res && res.drawerQuestion) {
+          setDrawerQuestion(res.drawerQuestion);
+          return;
+        }
+        toast.error(res.error);
+        return;
+      }
+      toast.success("Order voided");
+      setVoidOpen(false);
+      invalidateCachedOrderDetail(res.order.id);
+      removeRecent(res.order.id);
+      setSelected(res.order);
+      setReason("");
+      // Voids are excluded from list — drop row immediately
+      setOrders((prev) => prev.filter((o) => o.id !== res.order.id));
+    });
 
   return (
     <div className="p-3 sm:p-4 space-y-4 overflow-y-auto min-h-0 flex-1 pb-4">
@@ -1016,6 +1048,15 @@ export function OrdersClient() {
         </DialogContent>
       </Dialog>
 
+      <DrawerQuestionDialog
+        question={drawerQuestion}
+        onCancel={() => setDrawerQuestion(null)}
+        onAnswer={(a) => {
+          setDrawerQuestion(null);
+          confirmVoid(a);
+        }}
+      />
+
       <Dialog open={voidOpen} onOpenChange={setVoidOpen}>
         <DialogContent>
           <DialogHeader>
@@ -1031,30 +1072,7 @@ export function OrdersClient() {
               variant="destructive"
               className="h-11"
               disabled={pending || reason.trim().length < 3 || !selected}
-              onClick={() =>
-                start(async () => {
-                  if (!selected) return;
-                  let res: Awaited<ReturnType<typeof voidOrderAction>>;
-                  try {
-                    res = await voidOrderAction({ orderId: selected.id, reason });
-                  } catch {
-                    toast.error("Connection problem — void not confirmed. Reopen the order to check.");
-                    return;
-                  }
-                  if (!res.ok) {
-                    toast.error(res.error);
-                    return;
-                  }
-                  toast.success("Order voided");
-                  setVoidOpen(false);
-                  invalidateCachedOrderDetail(res.order.id);
-                  removeRecent(res.order.id);
-                  setSelected(res.order);
-                  setReason("");
-                  // Voids are excluded from list — drop row immediately
-                  setOrders((prev) => prev.filter((o) => o.id !== res.order.id));
-                })
-              }
+              onClick={() => confirmVoid()}
             >
               Confirm Void
             </Button>

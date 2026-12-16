@@ -13,6 +13,7 @@ import {
   buildShiftReport,
   lockOpenShift,
   OLD_SHIFT_OPEN,
+  shouldRemindClose,
   writeLedger,
   type ShiftReportData,
 } from "@/lib/shift/ledger";
@@ -36,7 +37,26 @@ const cashAmount = z.coerce
   .transform(roundAed);
 
 const openSchema = z.object({ openingCash: cashAmount, note: z.string().max(300).optional().nullable() });
-const closeSchema = z.object({ countedCash: cashAmount, note: z.string().max(300).optional().nullable() });
+const closeSchema = z.object({
+  countedCash: cashAmount,
+  note: z.string().max(300).optional().nullable(),
+  /** Counted again, still different: close anyway (needs a reason in the note). */
+  acceptDifference: z.boolean().optional(),
+});
+
+/**
+ * Counts that did not match, kept as log rows of the session (no expected amount is ever
+ * shown for them). Logged as SHIFT_CLOSE so no new database enum value is needed.
+ */
+const COUNT_ENTITY = "ShiftCount";
+async function earlierCounts(db: Db, shiftId: string): Promise<number[]> {
+  const rows = await db.auditLog.findMany({
+    where: { entityType: COUNT_ENTITY, entityId: shiftId },
+    orderBy: { createdAt: "asc" },
+    select: { afterJson: true },
+  });
+  return rows.map((r) => Number((r.afterJson as { countedCash?: string } | null)?.countedCash ?? 0));
+}
 const moveSchema = z.object({
   type: z.enum(["IN", "OUT"]),
   amount: cashAmount.refine((v) => v > 0, "Enter an amount above 0"),
@@ -104,6 +124,8 @@ export type CurrentShift = {
   openedBy: string;
   /** False when the open session is from an earlier business day (must be closed first). */
   isToday: boolean;
+  /** Late at night and no bill for a while: remind staff to close. */
+  remindClose: boolean;
 };
 
 /** Light status for the till: the open session (if any) and today's business date. */
@@ -122,6 +144,13 @@ export async function getCurrentShiftAction(): Promise<{
     }),
   ]);
   const today = dubaiDateKey();
+  const lastBill = open
+    ? await prisma.shiftEntry.findFirst({
+        where: { shiftId: open.id, kind: "SALE" },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      })
+    : null;
   return {
     today,
     shift: open
@@ -131,6 +160,7 @@ export async function getCurrentShiftAction(): Promise<{
           openedAt: open.openedAt.toISOString(),
           openedBy: open.openedBy.name,
           isToday: open.businessDate === today,
+          remindClose: shouldRemindClose(new Date(), lastBill?.createdAt ?? open.openedAt),
         }
       : null,
     lastClosed:
@@ -194,7 +224,8 @@ export async function closeShiftAction(input: unknown) {
     const parsed = closeSchema.safeParse(input);
     if (!parsed.success) return { ok: false as const, error: parsed.error.issues[0]?.message || "Invalid amount" };
     const now = new Date();
-    const report = await prisma.$transaction(
+    const note = parsed.data.note ? sanitizeText(parsed.data.note, 300) || null : null;
+    const result = await prisma.$transaction(
       async (tx) => {
         // FOR UPDATE waits for bills still being saved (they hold FOR SHARE), then blocks new ones
         const rows = await tx.$queryRaw<Array<{ id: string }>>`
@@ -202,6 +233,26 @@ export async function closeShiftAction(input: unknown) {
         `;
         const id = rows[0]?.id;
         if (!id) throw new Error("SHIFT:No session is open");
+        const before = (await loadReport(tx, id, { live: true }))!;
+        const logged = await earlierCounts(tx, id);
+        const different = toFils(parsed.data.countedCash) !== toFils(before.cash.expected);
+        if (different) {
+          // First count is always checked again; only "it is different", never by how much
+          if (!parsed.data.acceptDifference || logged.length === 0) {
+            await tx.auditLog.create({
+              data: {
+                actorId: user.id,
+                action: "SHIFT_CLOSE",
+                entityType: COUNT_ENTITY,
+                entityId: id,
+                createdAt: now,
+                afterJson: { countOnly: true, countedCash: parsed.data.countedCash.toFixed(2), businessDate: before.businessDate },
+              },
+            });
+            return null;
+          }
+          if ((note ?? "").length < 3) throw new Error("SHIFT:Write why the cash is different");
+        }
         await tx.shift.update({
           where: { id },
           data: {
@@ -209,10 +260,15 @@ export async function closeShiftAction(input: unknown) {
             closedAt: now,
             closedById: user.id,
             countedCash: new Prisma.Decimal(parsed.data.countedCash.toFixed(2)),
-            closingNote: parsed.data.note ? sanitizeText(parsed.data.note, 300) || null : null,
+            closingNote: note,
           },
         });
-        const r = (await loadReport(tx, id, { live: true }))!;
+        // Closing with a difference: the last logged count is the accepted one, not an earlier one
+        const counts = different && logged.at(-1) === parsed.data.countedCash ? logged.slice(0, -1) : logged;
+        const r: ShiftReportData = {
+          ...(await loadReport(tx, id, { live: true }))!,
+          ...(counts.length ? { earlierCounts: counts } : {}),
+        };
         await tx.shift.update({
           where: { id },
           data: {
@@ -246,7 +302,10 @@ export async function closeShiftAction(input: unknown) {
       },
       { timeout: 20_000 }
     );
-    return { ok: true as const, report };
+    if (!result) {
+      return { ok: false as const, error: "The cash does not match. Count all the cash again.", mismatch: true as const };
+    }
+    return { ok: true as const, report: result };
   } catch (e) {
     return failure(e, "Session not closed");
   }

@@ -50,7 +50,14 @@ import {
 import type { ReturnPrintLine } from "@/lib/print/types";
 import { EDIT_WINDOW_ERROR, isWithinEditWindow } from "@/lib/orders/return-policy";
 import { Prisma } from "@prisma/client";
-import { editLedgerRows, lockOpenShift, shiftErrorForNewBill, writeLedger } from "@/lib/shift/ledger";
+import {
+  DrawerQuestionError,
+  editLedgerRows,
+  lockOpenShift,
+  resolveLedgerShift,
+  shiftErrorForNewBill,
+  writeLedger,
+} from "@/lib/shift/ledger";
 
 type OrderItemRow = {
   id: string;
@@ -906,7 +913,20 @@ async function editOrder(input: unknown) {
         throw new Error("Order changed — reload and try again");
       }
 
-      const shift = await lockOpenShift(tx);
+      // Drawer: the difference lands in the session open now (money moves now) — unless the
+      // bill is older and its cash was already right at the opening count (asked)
+      const ledger = resolveLedgerShift({
+        shift: await lockOpenShift(tx),
+        order: existing,
+        rows: editLedgerRows({
+          orderId: existing.id,
+          prevMethod: existing.paymentMethod,
+          prevTotalFils: toFils(decimalToNumber(existing.grandTotal)),
+          nextMethod: parsed.data.paymentMethod,
+          nextTotalFils: toFils(Number(built.grandTotal)),
+        }),
+        answer: parsed.data.drawer,
+      });
       await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
       const order = await tx.order.update({
         where: { id: existing.id },
@@ -964,23 +984,13 @@ async function editOrder(input: unknown) {
             subtotalExclTax: decimalToString(order.subtotalExclTax),
             totalTax: decimalToString(order.totalTax),
             grandTotal: decimalToString(order.grandTotal),
+            ...(ledger.unchanged ? { drawerUnchanged: true } : {}),
             diffs: diffs as unknown as Prisma.InputJsonValue,
           },
         },
       });
 
-      // Drawer: the difference lands in the session open now (money moves now)
-      await writeLedger(
-        tx,
-        { shiftId: shift?.id ?? null, userId: user.id, at: new Date() },
-        editLedgerRows({
-          orderId: order.id,
-          prevMethod: existing.paymentMethod,
-          prevTotalFils: toFils(decimalToNumber(existing.grandTotal)),
-          nextMethod: order.paymentMethod,
-          nextTotalFils: toFils(decimalToNumber(order.grandTotal)),
-        })
-      );
+      await writeLedger(tx, { shiftId: ledger.shiftId, userId: user.id, at: new Date() }, ledger.rows);
 
       const wasDiscount = auditDiscount(existing);
       const nowDiscount = auditDiscount(order);
@@ -1016,6 +1026,7 @@ async function editOrder(input: unknown) {
     return {
       ok: false as const,
       error: e instanceof Error ? e.message : "Edit failed",
+      drawerQuestion: e instanceof DrawerQuestionError ? e.question : undefined,
     };
   }
 
@@ -1086,16 +1097,21 @@ async function voidOrder(input: unknown) {
         discountGross: decimalToNumber(locked.discountGross),
       });
 
-      const shift = await lockOpenShift(tx);
-      await writeLedger(tx, { shiftId: shift?.id ?? null, userId: user.id, at: new Date() }, [
-        {
-          kind: "VOID",
-          method: locked.paymentMethod,
-          amountFils: -toFils(decimalToNumber(locked.grandTotal)),
-          orderId: locked.id,
-          reason: sanitizeText(parsed.data.reason, 200),
-        },
-      ]);
+      const ledger = resolveLedgerShift({
+        shift: await lockOpenShift(tx),
+        order: locked,
+        rows: [
+          {
+            kind: "VOID",
+            method: locked.paymentMethod,
+            amountFils: -toFils(decimalToNumber(locked.grandTotal)),
+            orderId: locked.id,
+            reason: sanitizeText(parsed.data.reason, 200),
+          },
+        ],
+        answer: parsed.data.drawer,
+      });
+      await writeLedger(tx, { shiftId: ledger.shiftId, userId: user.id, at: new Date() }, ledger.rows);
 
       const updated = await tx.order.update({
         where: { id: locked.id },
@@ -1125,7 +1141,7 @@ async function voidOrder(input: unknown) {
             discount: auditDiscount(locked),
             grandTotal: decimalToString(locked.grandTotal),
           },
-          afterJson: { status: "VOID" },
+          afterJson: { status: "VOID", ...(ledger.unchanged ? { drawerUnchanged: true } : {}) },
         },
       });
 
@@ -1137,6 +1153,7 @@ async function voidOrder(input: unknown) {
     return {
       ok: false as const,
       error: e instanceof Error ? e.message : "Void failed",
+      drawerQuestion: e instanceof DrawerQuestionError ? e.question : undefined,
     };
   }
 

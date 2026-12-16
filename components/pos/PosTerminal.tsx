@@ -29,7 +29,14 @@ import {
   type ModifierTarget,
 } from "@/lib/modifiers";
 import { ModifierDialog } from "@/components/pos/ModifierDialog";
-import { SessionBar, StartSessionDialog, announceShiftChange, useCurrentShift } from "@/components/pos/SessionParts";
+import {
+  DrawerQuestionDialog,
+  SessionBar,
+  StartSessionDialog,
+  announceShiftChange,
+  useCurrentShift,
+} from "@/components/pos/SessionParts";
+import type { DrawerAnswer, DrawerQuestion } from "@/lib/shift/ledger";
 import type { PosModifier } from "@/lib/types";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
@@ -73,6 +80,8 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   const defaultCategorySet = useRef(false);
   /** Set synchronously on submit — blocks a second Ctrl+Enter / tap before `pending` renders. */
   const submittingRef = useRef(false);
+  /** Older bill, cash amount changed: is the cash moving now? (asked by the server) */
+  const [drawerQuestion, setDrawerQuestion] = useState<DrawerQuestion | null>(null);
   /** Latest submitBill for the Ctrl+Enter listener (registered once). */
   const submitRef = useRef<() => void>(() => {});
   const [modifierCatalog, setModifierCatalog] = useState<PosModifier[]>(() => getModifiers());
@@ -220,7 +229,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
     !categoryHasProducts(category);
   const showGridSkeleton = !catalogReady || categoryPending;
 
-  const submitBill = () => {
+  const submitBill = (drawer?: DrawerAnswer) => {
     if (submittingRef.current) return;
     // Every line needs its required choices (which chips, meal drink…) before the kitchen gets it
     for (const line of usePosStore.getState().lines) {
@@ -260,7 +269,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
       let res: Awaited<ReturnType<typeof createOrderAction>> | Awaited<ReturnType<typeof editOrderAction>>;
       try {
         res = editingId
-          ? await editOrderAction({ ...(payload.payload as object), orderId: editingId })
+          ? await editOrderAction({ ...(payload.payload as object), orderId: editingId, drawer })
           : await createOrderAction(payload.payload);
       } catch {
         // Network drop / server timeout: the bill may or may not be saved. The cart and its
@@ -274,6 +283,10 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
       }
 
       if (!res.ok) {
+        if ("drawerQuestion" in res && res.drawerQuestion) {
+          setDrawerQuestion(res.drawerQuestion);
+          return;
+        }
         toast.error(res.error);
         if ("noSession" in res && res.noSession) announceShiftChange();
         return;
@@ -330,7 +343,9 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
   };
 
   // Keyboard shortcut always calls the latest submit (fresh settings / store)
-  submitRef.current = submitBill;
+  submitRef.current = () => {
+    if (!drawerQuestion) submitBill();
+  };
 
   const modLine = modLineKey ? store.lines.find((l) => l.key === modLineKey) ?? null : null;
   const modTarget: ModifierTarget = (() => {
@@ -807,7 +822,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
               className="min-h-11 h-11 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60"
               disabled={pending || !canCheckout}
               title={checkoutBlockReason || undefined}
-              onClick={submitBill}
+              onClick={() => submitBill()}
             >
               {pending ? "Saving…" : store.editingOrderId ? "Save" : "Create Bill"}
             </Button>
@@ -1016,6 +1031,14 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
           {cartPanel({ showClose: true })}
         </SheetContent>
       </Sheet>
+      <DrawerQuestionDialog
+        question={drawerQuestion}
+        onCancel={() => setDrawerQuestion(null)}
+        onAnswer={(a) => {
+          setDrawerQuestion(null);
+          submitBill(a);
+        }}
+      />
     </div>
   );
 }

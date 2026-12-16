@@ -160,7 +160,8 @@ describe("edge gates", () => {
     const live = await shifts.getShiftReportAction();
     expect(live.ok && live.report).toBeTruthy();
     const expected = live.ok && live.report ? live.report.cash.expected : 100;
-    const over = await shifts.closeShiftAction({ countedCash: expected + 3.5, note: "over" });
+    expect(await shifts.closeShiftAction({ countedCash: expected + 3.5 })).toMatchObject({ ok: false, mismatch: true });
+    const over = await shifts.closeShiftAction({ countedCash: expected + 3.5, note: "over", acceptDifference: true });
     expect(over.ok).toBe(true);
     if (!over.ok) throw new Error(over.error);
     expect(over.report.variance).toBeCloseTo(3.5, 2);

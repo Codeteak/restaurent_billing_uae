@@ -6,10 +6,11 @@ import {
   cashMoveAction,
   closeShiftAction,
   getCurrentShiftAction,
+  getShiftReportAction,
   openShiftAction,
   type CurrentShift,
 } from "@/app/actions/shifts";
-import type { ShiftReportData } from "@/lib/shift/ledger";
+import type { DrawerAnswer, DrawerQuestion, ShiftReportData } from "@/lib/shift/ledger";
 import { renderShiftSlip, varianceLabel } from "@/lib/shift/print";
 import { printJobsSequential } from "@/lib/print/service";
 import { mergePrintSettings } from "@/lib/print/localPrefs";
@@ -232,6 +233,13 @@ export function CashMoveDialog({
   );
 }
 
+type CloseStep = "moves" | "count" | "recount" | "reason";
+
+/**
+ * Close in small steps: 1) is all cash taken out / put in entered? 2) count the drawer.
+ * When it does not match: count again, then write why. The cashier is never told the
+ * expected amount, only that it is different.
+ */
 export function CloseSessionDialog({
   open,
   onOpenChange,
@@ -241,9 +249,43 @@ export function CloseSessionDialog({
   onOpenChange: (o: boolean) => void;
   onClosed?: (r: ShiftReportData) => void;
 }) {
+  const [step, setStep] = useState<CloseStep>("moves");
   const [cash, setCash] = useState("");
   const [note, setNote] = useState("");
+  const [move, setMove] = useState<"IN" | "OUT" | null>(null);
+  const [moves, setMoves] = useState<ShiftReportData["movements"] | null>(null);
   const [pending, start] = useTransition();
+
+  // What is already entered in this session (again after each new entry)
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    const load = async () => {
+      try {
+        const res = await getShiftReportAction();
+        if (live && res.ok) setMoves(res.report?.movements ?? []);
+      } catch {
+        /* the list is only a help — closing still works without it */
+      }
+    };
+    const first = setTimeout(() => void load(), 0);
+    const on = () => void load();
+    window.addEventListener(SHIFT_EVENT, on);
+    return () => {
+      live = false;
+      clearTimeout(first);
+      window.removeEventListener(SHIFT_EVENT, on);
+    };
+  }, [open]);
+
+  const finish = () => {
+    setStep("moves");
+    setCash("");
+    setNote("");
+    setMoves(null);
+    onOpenChange(false);
+  };
+
   const submit = () =>
     start(async () => {
       const n = parseAed(cash);
@@ -251,53 +293,219 @@ export function CloseSessionDialog({
         toast.error("Count all the cash in the drawer and enter it");
         return;
       }
-      const res = await closeShiftAction({ countedCash: n, note: note || null });
+      if (step === "reason" && note.trim().length < 3) {
+        toast.error("Write why the cash is different");
+        return;
+      }
+      let res: Awaited<ReturnType<typeof closeShiftAction>>;
+      try {
+        res = await closeShiftAction({ countedCash: n, note: note || null, acceptDifference: step === "reason" });
+      } catch {
+        toast.error("Connection problem. Check the Session page to see if it closed.");
+        return;
+      }
       if (!res.ok) {
+        if ("mismatch" in res && res.mismatch) {
+          if (step === "recount") setStep("reason");
+          else {
+            setStep("recount");
+            setCash("");
+          }
+          return;
+        }
         toast.error(res.error);
         return;
       }
-      setCash("");
-      setNote("");
-      onOpenChange(false);
+      finish();
       announceShiftChange();
       onClosed?.(res.report);
-      const v = res.report.variance ?? 0;
-      toast.success(`Session closed — ${varianceLabel(v)}`);
+      toast.success(`Session closed — ${varianceLabel(res.report.variance ?? 0)}`);
     });
+
+  const moveButtons = (
+    <div className="grid grid-cols-2 gap-2">
+      <Button type="button" variant="outline" className="h-11" disabled={pending} onClick={() => setMove("OUT")}>
+        Cash taken out
+      </Button>
+      <Button type="button" variant="outline" className="h-11" disabled={pending} onClick={() => setMove("IN")}>
+        Cash put in
+      </Button>
+    </div>
+  );
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !pending && onOpenChange(o)}>
-      <DialogContent className="max-w-sm">
+    <>
+      <Dialog open={open} onOpenChange={(o) => !pending && (o ? onOpenChange(true) : finish())}>
+        <DialogContent className="max-w-sm">
+          {step === "moves" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>Was any cash taken out or put in?</DialogTitle>
+                <DialogDescription>
+                  Shopping, supplier, owner, bank or change. Enter it now. It cannot be added after closing.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="rounded-md border p-3 text-sm">
+                  <div className="mb-1 font-medium">Already entered</div>
+                  {moves === null ? (
+                    <p className="text-muted-foreground">Loading…</p>
+                  ) : moves.length === 0 ? (
+                    <p className="text-muted-foreground">Nothing entered in this session.</p>
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto">
+                      {moves.map((m, i) => (
+                        <Row
+                          key={i}
+                          label={`${formatDubai(new Date(m.at), "h:mm a")} · ${m.reason}`}
+                          value={`${m.type === "IN" ? "+" : "−"}${formatCurrency(m.amount)}`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {moveButtons}
+              </div>
+              <DialogFooter className="flex-row gap-2 sm:justify-end">
+                <Button variant="outline" className="h-11 flex-1 sm:flex-none" onClick={finish}>
+                  Cancel
+                </Button>
+                <Button className="h-11 flex-1 sm:flex-none" onClick={() => setStep("count")}>
+                  {moves?.length ? "All entered, next" : "No, next"}
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {step === "count" ? "Count the drawer" : step === "recount" ? "The cash does not match. Count again." : "The cash is still different"}
+                </DialogTitle>
+                <DialogDescription>
+                  {step === "count"
+                    ? "Count ALL the notes and coins, with the money from the start of the day. Do not add card money."
+                    : step === "recount"
+                      ? "Count every note and coin again. If someone took cash out, enter it below first."
+                      : "Write why it is different, then close. The owner will see both counts and your reason."}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                {step === "reason" ? (
+                  <div className="flex items-center justify-between rounded-md border p-3 text-sm">
+                    <span>
+                      You counted <b className="tabular-nums">{formatCurrency(parseAed(cash))}</b>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-10"
+                      disabled={pending}
+                      onClick={() => {
+                        setCash("");
+                        setStep("recount");
+                      }}
+                    >
+                      Count again
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium" htmlFor="close-cash">
+                      All cash in the drawer (AED)
+                    </label>
+                    <Input
+                      key={step}
+                      id="close-cash"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.01"
+                      className="h-12 text-lg"
+                      placeholder="0.00"
+                      autoFocus
+                      value={cash}
+                      onChange={(e) => setCash(e.target.value)}
+                    />
+                  </div>
+                )}
+                {step === "recount" && moveButtons}
+                <Input
+                  key={`note-${step}`}
+                  className="h-11"
+                  placeholder={step === "reason" ? "Why is it different? (required)" : "Note (optional)"}
+                  aria-label={step === "reason" ? "Why is it different?" : "Note"}
+                  autoFocus={step === "reason"}
+                  value={note}
+                  maxLength={300}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              </div>
+              <DialogFooter className="flex-row gap-2 sm:justify-end">
+                <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={pending} onClick={() => setStep("moves")}>
+                  Back
+                </Button>
+                <Button className="h-11 flex-1 sm:flex-none bg-red-700 hover:bg-red-800" disabled={pending} onClick={submit}>
+                  {pending ? "Closing…" : "Close session"}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      {move && <CashMoveDialog open type={move} onOpenChange={(o) => !o && setMove(null)} />}
+    </>
+  );
+}
+
+/** Asked when a bill from before this session changes its cash amount (see resolveLedgerShift). */
+export function DrawerQuestionDialog({
+  question,
+  onAnswer,
+  onCancel,
+}: {
+  question: DrawerQuestion | null;
+  onAnswer: (a: DrawerAnswer) => void;
+  onCancel: () => void;
+}) {
+  if (!question) return null;
+  const amount = formatCurrency(Math.abs(question.amount));
+  const into = question.amount > 0;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+      <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Close session</DialogTitle>
+          <DialogTitle>
+            {into ? `Is ${amount} cash going into the drawer now?` : `Is ${amount} cash coming out of the drawer now?`}
+          </DialogTitle>
           <DialogDescription>
-            Count ALL the cash in the drawer (notes and coins) and enter the total. The report then shows what
-            was expected and any difference.
+            Bill {question.orderNumber} is older than this session, which started{" "}
+            {formatDubai(new Date(question.sessionStartedAt), "dd MMM, h:mm a")}. The right answer keeps the drawer count
+            correct.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="close-cash">
-            Cash counted in drawer (AED)
-          </label>
-          <Input
-            id="close-cash"
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="0.01"
-            className="h-12 text-lg"
-            placeholder="0.00"
-            autoFocus
-            value={cash}
-            onChange={(e) => setCash(e.target.value)}
-          />
-          <Input className="h-11" placeholder="Note (optional)" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
-        </div>
-        <DialogFooter className="flex-row gap-2 sm:justify-end">
-          <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={pending} onClick={() => onOpenChange(false)}>
-            Cancel
+        <div className="grid gap-2">
+          <Button variant="outline" className="h-auto min-h-14 justify-start whitespace-normal py-2 text-left" onClick={() => onAnswer("NO_CHANGE")}>
+            <span>
+              <b className="block">No, do not change the drawer</b>
+              <span className="text-xs text-muted-foreground">
+                {into
+                  ? "The customer paid before. This cash was already counted when the session started."
+                  : "No cash is being given back now. The count at the start was already right."}
+              </span>
+            </span>
           </Button>
-          <Button className="h-11 flex-1 sm:flex-none bg-red-700 hover:bg-red-800" disabled={pending} onClick={submit}>
-            {pending ? "Closing…" : "Close session"}
+          <Button variant="outline" className="h-auto min-h-14 justify-start whitespace-normal py-2 text-left" onClick={() => onAnswer("NOW")}>
+            <span>
+              <b className="block">{into ? "Yes, cash is going in now" : "Yes, cash is coming out now"}</b>
+              <span className="text-xs text-muted-foreground">
+                {into ? "The customer is paying this cash now." : "You are taking this cash out of the drawer now."}
+              </span>
+            </span>
+          </Button>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" className="h-11" onClick={onCancel}>
+            Cancel
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -346,6 +554,7 @@ export function ShiftReportView({ r }: { r: ShiftReportData }) {
             <Row label="= Expected in drawer" value={fc(r.cash.expected)} strong />
             {r.countedCash != null && (
               <>
+                {r.earlierCounts?.map((n, i) => <Row key={i} label={`Count ${i + 1} (did not match)`} value={fc(n)} />)}
                 <Row label="Counted" value={fc(r.countedCash)} strong />
                 <Row
                   label="Difference"
@@ -431,6 +640,16 @@ export function SessionBar({
           Session from {formatBusinessDate(shift.businessDate)} is still open.{" "}
           Close it before billing today.
         </span>
+        <a href="/session" className="shrink-0 font-semibold underline underline-offset-2">
+          Close it
+        </a>
+      </div>
+    );
+  }
+  if (shift.remindClose) {
+    return (
+      <div className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+        <span>No new bills for a while. Finished for the night? Count the cash and close the session.</span>
         <a href="/session" className="shrink-0 font-semibold underline underline-offset-2">
           Close it
         </a>

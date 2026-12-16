@@ -410,8 +410,15 @@ export const createOrderSchema = z.object({
   items: cartItems,
 });
 
+/**
+ * Bill from before the open session, cash amount changes: is cash moving NOW, or was
+ * the drawer already right when the session started (NO_CHANGE)?
+ */
+const drawerAnswer = z.enum(["NOW", "NO_CHANGE"]).optional();
+
 export const editOrderSchema = z.object({
   orderId: z.string().min(1),
+  drawer: drawerAnswer,
   customerName: z.string().max(120).optional().nullable(),
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
@@ -441,6 +448,7 @@ export const processReturnSchema = z.object({
 export const voidOrderSchema = z.object({
   orderId: z.string().min(1),
   reason: z.string().min(3).max(500),
+  drawer: drawerAnswer,
 });
 
 export const modifierInputSchema = z.object({

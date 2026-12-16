@@ -20,7 +20,7 @@ export const NO_OPEN_SHIFT =
 export const OLD_SHIFT_OPEN =
   "The session from an earlier day is still open — close it (count the cash) before today's session can start";
 
-export type OpenShiftRef = { id: string; businessDate: string };
+export type OpenShiftRef = { id: string; businessDate: string; openedAt: Date };
 
 /**
  * The open session, row-locked FOR SHARE: bills can be written in parallel, but a
@@ -28,16 +28,62 @@ export type OpenShiftRef = { id: string; businessDate: string };
  */
 export async function lockOpenShift(tx: Tx): Promise<OpenShiftRef | null> {
   const rows = await tx.$queryRaw<OpenShiftRef[]>`
-    SELECT id, "businessDate" FROM "Shift" WHERE status = 'OPEN' FOR SHARE
+    SELECT id, "businessDate", "openedAt" FROM "Shift" WHERE status = 'OPEN' FOR SHARE
   `;
   return rows[0] ?? null;
 }
 
 /** New bills need an open session of the current business day. */
-export function shiftErrorForNewBill(shift: OpenShiftRef | null, now: Date): string | null {
+export function shiftErrorForNewBill(shift: Pick<OpenShiftRef, "businessDate"> | null, now: Date): string | null {
   if (!shift) return NO_OPEN_SHIFT;
   if (shift.businessDate !== dubaiDateKey(now)) return OLD_SHIFT_OPEN;
   return null;
+}
+
+/**
+ * A bill from before the open session changes its cash amount. The cash may already have
+ * been in the drawer at the opening count (then adding it again makes the drawer look
+ * short), so the user is asked instead of guessing. Thrown inside the bill transaction.
+ */
+export class DrawerQuestionError extends Error {
+  constructor(public readonly question: DrawerQuestion) {
+    super("This bill was made before this session started. Reload the page and try again.");
+  }
+}
+export type DrawerQuestion = {
+  orderNumber: string;
+  /** AED, signed: + cash would go into the drawer, − come out of it. */
+  amount: number;
+  sessionStartedAt: string;
+};
+export type DrawerAnswer = "NOW" | "NO_CHANGE";
+export const DRAWER_UNCHANGED = "Paid before this session - drawer not changed";
+
+/**
+ * Which session the rows of a bill change belong to. Same session, no session, or no cash
+ * change: the open session. Older bill with a cash change: NOW = the open session,
+ * NO_CHANGE = no session (the opening count already had it right).
+ */
+export function resolveLedgerShift(input: {
+  shift: OpenShiftRef | null;
+  order: { shiftId: string | null; orderNumber: string };
+  rows: LedgerRow[];
+  answer?: DrawerAnswer;
+}): { shiftId: string | null; rows: LedgerRow[]; unchanged: boolean } {
+  const { shift, order, rows, answer } = input;
+  const cashFils = rows.filter((r) => r.method === "CASH").reduce((s, r) => s + r.amountFils, 0);
+  if (!shift || order.shiftId === shift.id || cashFils === 0) {
+    return { shiftId: shift?.id ?? null, rows, unchanged: false };
+  }
+  if (!answer) {
+    throw new DrawerQuestionError({
+      orderNumber: order.orderNumber,
+      amount: cashFils / 100,
+      sessionStartedAt: shift.openedAt.toISOString(),
+    });
+  }
+  if (answer === "NOW") return { shiftId: shift.id, rows, unchanged: false };
+  return { shiftId: null, rows: rows.map((r) => ({ ...r, reason: r.reason ?? DRAWER_UNCHANGED })), unchanged: true };
 }
 
 export type LedgerRow = {
@@ -99,6 +145,15 @@ export function editLedgerRows(input: {
   ];
 }
 
+/** After midnight with no bill for this long, the till reminds staff to close. */
+export const CLOSE_REMINDER_IDLE_MIN = 45;
+
+/** Midnight → 05:00 Dubai and no bill (or session start) for a while: time to close. */
+export function shouldRemindClose(now: Date, lastActivity: Date): boolean {
+  const hour = (now.getUTCHours() + 4) % 24;
+  return hour < 5 && now.getTime() - lastActivity.getTime() >= CLOSE_REMINDER_IDLE_MIN * 60_000;
+}
+
 // ─── Session report ──────────────────────────────────────────────────────────
 
 export type MoneySplit = { sales: number; edits: number; voids: number; refunds: number; net: number };
@@ -132,6 +187,8 @@ export interface ShiftReportData {
   };
   counts: { sales: number; edits: number; voids: number; refunds: number };
   movements: Array<{ at: string; type: "IN" | "OUT"; amount: number; reason: string; by: string }>;
+  /** Earlier counts that did not match, before the final one (oldest first). */
+  earlierCounts?: number[];
   /** True for a cashier looking at an open session: cash figures are hidden until close. */
   blind?: boolean;
 }
@@ -267,6 +324,7 @@ export function blindReport(r: ShiftReportData): ShiftReportData {
   const zero: MoneySplit = { sales: 0, edits: 0, voids: 0, refunds: 0, net: 0 };
   return {
     ...r,
+    earlierCounts: undefined,
     blind: true,
     cash: { ...zero, cashIn: r.cash.cashIn, cashOut: r.cash.cashOut, expected: 0 },
     card: zero,
