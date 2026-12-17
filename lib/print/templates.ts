@@ -250,6 +250,28 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   return finishLines(lines, w);
 }
 
+/** A bill can store a name up to 120 characters; the kitchen ticket only has room for this many lines of it. */
+export const KOT_NAME_MAX_LINES = 2;
+
+/**
+ * Customer name under the token, centred and wrapped to the paper (max KOT_NAME_MAX_LINES lines,
+ * the rest is cut with a trailing "."). Nothing for no name, or the "Customer" placeholder a
+ * phone-only bill is given. Thermal printers cannot print Arabic: that part is dropped later by
+ * the ESC/POS encoder (a mixed name keeps its Latin part), system print keeps it.
+ */
+function kotCustomerLines(width: number, customerName: string | null | undefined): string[] {
+  const name = (customerName || "").replace(/\s+/g, " ").trim();
+  if (!name || name.toLowerCase() === "customer") return [];
+  const parts = wrapText(name, width);
+  if (parts.length > KOT_NAME_MAX_LINES) {
+    const kept = parts.slice(0, KOT_NAME_MAX_LINES);
+    const last = kept[KOT_NAME_MAX_LINES - 1]!;
+    kept[KOT_NAME_MAX_LINES - 1] = last.length >= width ? `${last.slice(0, width - 1)}.` : `${last}.`;
+    return kept.map((p) => center(width, p));
+  }
+  return parts.map((p) => center(width, p));
+}
+
 export function renderKot(
   order: OrderDTO,
   settings: ShopSettingsDTO,
@@ -261,6 +283,7 @@ export function renderKot(
   lines.push(center(w, settings.shopName));
   lines.push(center(w, revised ? "*** REVISED KOT ***" : "NEW ORDER"));
   lines.push(center(w, `TOKEN #${order.tokenNumber}`));
+  lines.push(...kotCustomerLines(w, order.customerName));
   lines.push(center(w, order.orderNumber));
   lines.push(center(w, formatDubai(new Date(order.updatedAt || order.createdAt))));
   lines.push(divider(w, "="));

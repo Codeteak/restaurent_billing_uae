@@ -102,6 +102,86 @@ describe("receipt layout", () => {
     expect(text).not.toContain("Delivery");
   });
 
+  describe("KOT customer name under the token", () => {
+    const widths = ["MM_56", "MM_58", "MM_80"] as const;
+    const kotFor = (paper: (typeof widths)[number], customerName: string | null, revised = false) =>
+      renderKot({ ...order, customerName }, { ...settings58, paperWidth: paper }, revised, revised ? [] : undefined);
+    const lineAfterToken = (text: string) => {
+      const l = text.split("\n");
+      return l.slice(l.findIndex((x) => x.includes("TOKEN #")) + 1);
+    };
+
+    it("prints a normal name right under the token, centred", () => {
+      for (const paper of widths) {
+        const text = kotFor(paper, "Ali Hassan");
+        const next = lineAfterToken(text)[0]!;
+        expect(next.trim()).toBe("Ali Hassan");
+        expect(next.startsWith(" ")).toBe(true);
+        expect(lineAfterToken(text)[1]!.trim()).toBe(order.orderNumber);
+      }
+    });
+
+    it("the longest allowed name (120 chars) takes at most 2 lines and never passes the paper width", () => {
+      const longest = "Mohammed Abdulrahman Al Mansoori Bin Khalid ".repeat(3).trim().slice(0, 120);
+      expect(longest.length).toBe(120);
+      for (const paper of widths) {
+        const w = CHARS_PER_LINE[paper];
+        const text = kotFor(paper, longest);
+        for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(w);
+        const after = lineAfterToken(text);
+        const nameLines = after.slice(0, after.findIndex((x) => x.includes(order.orderNumber)));
+        expect(nameLines.length).toBe(2);
+        expect(nameLines[1]!.trimEnd().endsWith(".")).toBe(true); // cut, so the kitchen can tell
+      }
+    });
+
+    it("a name that fits in two lines is printed in full, without a cut mark", () => {
+      const name = "Mohammed Abdulrahman Al Mansoori"; // 32 chars: 2 lines on 56mm, 1 on 80mm
+      for (const paper of widths) {
+        const text = kotFor(paper, name);
+        const after = lineAfterToken(text);
+        const shown = after.slice(0, after.findIndex((x) => x.includes(order.orderNumber))).map((x) => x.trim());
+        expect(shown.join(" ")).toBe(name);
+      }
+    });
+
+    it("one very long word is hard-broken instead of overflowing", () => {
+      for (const paper of widths) {
+        const w = CHARS_PER_LINE[paper];
+        const text = kotFor(paper, "A".repeat(120));
+        for (const line of text.split("\n")) expect(line.length).toBeLessThanOrEqual(w);
+      }
+    });
+
+    it("no name, or the 'Customer' placeholder of a phone-only bill, adds no line", () => {
+      const without = kotFor("MM_58", null).split("\n").length;
+      expect(kotFor("MM_58", "").split("\n").length).toBe(without);
+      expect(kotFor("MM_58", "Customer").split("\n").length).toBe(without);
+      expect(kotFor("MM_58", "  customer ").split("\n").length).toBe(without);
+    });
+
+    it("revised KOT shows the name too", () => {
+      const text = kotFor("MM_58", "Sara", true);
+      expect(text).toContain("REVISED KOT");
+      expect(lineAfterToken(text)[0]!.trim()).toBe("Sara");
+    });
+
+    it("thermal text keeps the Latin part of a mixed name and leaves no blank line for an Arabic-only one", async () => {
+      const { toPrinterText } = await import("./escpos");
+      const mixed = toPrinterText(kotFor("MM_58", "Ali علي"));
+      expect(mixed).toContain("Ali");
+      expect(mixed).not.toMatch(/[\u0600-\u06FF]/);
+      const arabicOnly = toPrinterText(kotFor("MM_58", "علي حسن"));
+      const a = arabicOnly.split("\n");
+      expect(a[a.findIndex((x) => x.includes("TOKEN #")) + 1]!.trim()).toBe(order.orderNumber);
+    });
+
+    it("prints the name once, not again in the item area", () => {
+      const text = kotFor("MM_58", "Ali Hassan");
+      expect(text.split("Ali Hassan").length - 1).toBe(1);
+    });
+  });
+
   it("KOT omits packaging and extra charges", () => {
     const text = renderKot(order, settings58, false);
     expect(text).toContain("Chicken Shawarma");
