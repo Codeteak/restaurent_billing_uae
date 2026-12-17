@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
-import { ModifiersAdmin } from "@/components/pos/ModifiersAdmin";
+import Link from "next/link";
 import {
   bulkUpsertProductsAction,
   previewBulkProductsAction,
@@ -22,7 +22,7 @@ import { cleanCategory } from "@/lib/products/category";
 import { CategoryPicker, type CategoryOption } from "@/components/pos/CategoryPicker";
 import type { PosProduct, ShopSettingsDTO } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -73,7 +73,6 @@ export function ProductsClient() {
   } | null>(null);
   const [pendingRows, setPendingRows] = useState<unknown[]>([]);
   const [pending, start] = useTransition();
-  const [modifiersOpen, setModifiersOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
   /** Existing categories (one spelling each, with product counts) for the category picker. */
   const categories = useMemo<CategoryOption[]>(() => {
@@ -298,9 +297,9 @@ export function ProductsClient() {
               </Button>
             ))}
           </div>
-          <Button variant="outline" className="h-11" onClick={() => setModifiersOpen(true)}>
+          <Link href="/products/addons" className={buttonVariants({ variant: "outline", className: "h-11" })}>
             Add-ons
-          </Button>
+          </Link>
           <Button variant="outline" className="h-11" onClick={() => downloadTemplate("csv")}>
             CSV Template
           </Button>
@@ -661,7 +660,6 @@ export function ProductsClient() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <ModifiersAdmin open={modifiersOpen} onOpenChange={setModifiersOpen} />
     </div>
   );
 }

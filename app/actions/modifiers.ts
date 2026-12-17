@@ -81,15 +81,28 @@ export async function upsertModifierAction(input: unknown) {
     sortOrder: v.sortOrder,
     isActive: v.isActive,
   };
-  if (data.requiresCode === data.code) {
-    return { ok: false as const, error: "An add-on cannot require itself" };
-  }
 
   try {
     const before = v.id ? await prisma.modifier.findUnique({ where: { id: v.id } }) : null;
+    if (v.id && !before) return { ok: false as const, error: "This add-on no longer exists — refresh the page" };
+    // The code is the add-on's identity (other add-ons point at it) — it never changes after creation
+    if (before) data.code = before.code;
+
+    if (data.requiresCode) {
+      if (data.requiresCode === data.code) {
+        return { ok: false as const, error: "An add-on cannot require itself" };
+      }
+      const parent = await prisma.modifier.findUnique({ where: { code: data.requiresCode } });
+      if (!parent) return { ok: false as const, error: "The add-on it needs does not exist" };
+      if (parent.requiresCode === data.code) {
+        return { ok: false as const, error: `${parent.name} already needs this add-on — pick another` };
+      }
+    }
+
+    // New add-on: never overwrite an existing one that happens to share the code
     const row = before
       ? await prisma.modifier.update({ where: { id: before.id }, data })
-      : await prisma.modifier.upsert({ where: { code: data.code }, create: data, update: data });
+      : await prisma.modifier.create({ data });
 
     await prisma.auditLog.create({
       data: {
@@ -105,8 +118,68 @@ export async function upsertModifierAction(input: unknown) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : "";
     if (msg.includes("Unique constraint")) {
-      return { ok: false as const, error: "Another add-on already uses this code" };
+      return { ok: false as const, error: "An add-on with this code already exists — change the name" };
     }
     return { ok: false as const, error: "Save failed" };
   }
+}
+
+/**
+ * Delete an add-on for good. Safe for old bills: every bill line keeps its own copy of the add-on's
+ * name and price. Refused while another add-on still needs this one (e.g. meal drinks need "Make It Meal").
+ */
+export async function deleteModifierAction(id: string) {
+  const user = await requireRole(["ADMIN"]);
+  const rl = rateLimit(`modifier:${user.id}`, 60, 60_000);
+  if (!rl.ok) return { ok: false as const, error: "Rate limit exceeded" };
+  if (typeof id !== "string" || !id) return { ok: false as const, error: "Invalid add-on" };
+
+  try {
+    const before = await prisma.modifier.findUnique({ where: { id } });
+    if (!before) return { ok: false as const, error: "This add-on no longer exists — refresh the page" };
+
+    const dependents = await prisma.modifier.findMany({
+      where: { requiresCode: before.code },
+      select: { name: true },
+      orderBy: { sortOrder: "asc" },
+    });
+    if (dependents.length) {
+      const names = dependents.slice(0, 3).map((d) => d.name).join(", ");
+      const more = dependents.length > 3 ? ` and ${dependents.length - 3} more` : "";
+      return {
+        ok: false as const,
+        error: `${before.name} is needed by ${names}${more}. Delete or change those first, or just turn it off.`,
+      };
+    }
+
+    await prisma.$transaction([
+      prisma.modifier.delete({ where: { id } }),
+      prisma.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "PRODUCT_UPDATE",
+          entityType: "Modifier",
+          entityId: id,
+          beforeJson: JSON.parse(JSON.stringify(before)) as Prisma.InputJsonValue,
+          afterJson: { deleted: true },
+        },
+      }),
+    ]);
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const, error: "Delete failed" };
+  }
+}
+
+/** Admin add-ons page: every add-on plus the items they can be attached to. */
+export async function getAddonsAdminDataAction() {
+  await requireRole(["ADMIN"]);
+  const [modifiers, products] = await Promise.all([
+    listModifiersAction({ includeInactive: true }),
+    prisma.product.findMany({
+      select: { sku: true, name: true, category: true, isActive: true },
+      orderBy: [{ category: "asc" }, { name: "asc" }],
+    }),
+  ]);
+  return { modifiers, products };
 }

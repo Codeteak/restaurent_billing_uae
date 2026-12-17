@@ -68,7 +68,13 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await cleanupLedger(prisma, { orderIds, userIds: [userId] });
-  for (const id of orderIds) await prisma.order.delete({ where: { id } }).catch(() => {});
+  for (const id of orderIds) {
+    // Returned bills have Return rows — delete those first or the bill stays behind and
+    // breaks the next run's "ledger matches the bills" daily-closing check.
+    await prisma.returnItem.deleteMany({ where: { return: { orderId: id } } });
+    await prisma.return.deleteMany({ where: { orderId: id } });
+    await prisma.order.delete({ where: { id } }).catch(() => {});
+  }
   await prisma.auditLog.deleteMany({ where: { actorId: userId } });
   await prisma.user.delete({ where: { id: userId } }).catch(() => {});
   await prisma.$disconnect();

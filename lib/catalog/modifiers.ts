@@ -61,6 +61,11 @@ export function refreshModifiers(): Promise<PosModifier[]> {
   return inflight;
 }
 
+/** After an admin deletes an add-on. */
+export function removeModifierLocally(id: string) {
+  setModifiers(modifiers.filter((m) => m.id !== id));
+}
+
 /** After an admin edit — update the local list without a round trip. */
 export function applyModifierLocally(mod: PosModifier) {
   const others = modifiers.filter((m) => m.id !== mod.id);
