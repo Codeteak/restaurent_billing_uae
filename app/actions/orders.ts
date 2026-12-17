@@ -196,7 +196,7 @@ function buildOrderTotals(
     extraChargeLabel?: string | null;
     chargeTaxRate: number;
   },
-  /** Admin bill discount on the items (never on packaging / extra charge). */
+  /** Bill discount on the items (admin or cashier; never on packaging / extra charge). */
   discountInput?: BillDiscount | null
 ) {
   const plainLines = items.map((item) =>
@@ -264,27 +264,10 @@ function buildOrderTotals(
 const BILL_TOO_LARGE = "Bill total exceeds AED 1,000,000 — split the order";
 const billTooLarge = (grandTotal: Prisma.Decimal) => toFils(Number(grandTotal)) > MAX_BILL_FILS;
 
-const DISCOUNT_ADMIN_ONLY = "Only the shop admin can give a discount";
-const DISCOUNT_CHANGE_ADMIN_ONLY = "Only the shop admin can change the discount on this bill";
-
 /** An AED discount bigger than the items is a typing mistake — refuse instead of a free bill. */
 function discountTooLarge(discount: BillDiscount | null, itemsGrossFils: number): string | null {
   if (discount?.type !== "AMOUNT" || toFils(discount.value) <= itemsGrossFils) return null;
   return `Discount AED ${discount.value.toFixed(2)} is more than the items total AED ${fromFils(itemsGrossFils).toFixed(2)}`;
-}
-
-function sameDiscount(a: BillDiscount | null, b: BillDiscount | null): boolean {
-  if (!a || !b) return !a && !b;
-  return a.type === b.type && toFils(a.value) === toFils(b.value);
-}
-
-function storedDiscount(order: {
-  discountType: BillDiscount["type"] | null;
-  discountValue: Prisma.Decimal;
-}): BillDiscount | null {
-  return order.discountType
-    ? normalizeBillDiscount({ type: order.discountType, value: decimalToNumber(order.discountValue) })
-    : null;
 }
 
 /** Activity-log view of a bill's discount (null when none). */
@@ -642,8 +625,6 @@ async function createOrder(input: unknown) {
   }
 
   const discount = normalizeBillDiscount(parsed.data.discount ?? null);
-  if (discount && user.role !== "ADMIN") return { ok: false as const, error: DISCOUNT_ADMIN_ONLY };
-
   // Bills belong to the open session of today's business day (checked again under lock below)
   const openShift = await prisma.shift.findFirst({
     where: { status: "OPEN" },
@@ -833,18 +814,8 @@ async function editOrder(input: unknown) {
     return { ok: false as const, error: EDIT_WINDOW_ERROR };
   }
 
-  // Admin sets / changes / removes the discount; anyone else keeps the bill's discount as it is
-  // (an AED discount is then capped at the new items total instead of refusing the edit).
-  const previousDiscount = storedDiscount(existing);
-  const requestedDiscount = normalizeBillDiscount(parsed.data.discount ?? null);
-  const isAdmin = user.role === "ADMIN";
-  if (!isAdmin && !sameDiscount(requestedDiscount, previousDiscount)) {
-    return {
-      ok: false as const,
-      error: previousDiscount ? DISCOUNT_CHANGE_ADMIN_ONLY : DISCOUNT_ADMIN_ONLY,
-    };
-  }
-  const discount = isAdmin ? requestedDiscount : previousDiscount;
+  // Admin and cashier can both set / change / remove the bill discount (every change is logged).
+  const discount = normalizeBillDiscount(parsed.data.discount ?? null);
 
   const [authorized, chargeTaxRate] = await Promise.all([
     authorizeEditCartItems(parsed.data.items, existing.items),
@@ -862,10 +833,8 @@ async function editOrder(input: unknown) {
     },
     discount
   );
-  if (isAdmin) {
-    const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
-    if (tooBig) return { ok: false as const, error: tooBig };
-  }
+  const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
+  if (tooBig) return { ok: false as const, error: tooBig };
   if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
   const diffs = computeKotDiffs(
     existing.items.map((i) => ({

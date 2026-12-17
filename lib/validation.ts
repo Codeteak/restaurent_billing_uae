@@ -377,7 +377,7 @@ const cartItems = z
   .max(MAX_CART_LINES, `A bill can have at most ${MAX_CART_LINES} lines — split the order`);
 
 /**
- * Bill discount (admin only — enforced in the order actions). PERCENT: 0–100 with
+ * Bill discount (admin or cashier). PERCENT: 0–100 with
  * up to 2 decimals; AMOUNT: AED off the items. null / missing = no discount.
  */
 export const billDiscountSchema = z

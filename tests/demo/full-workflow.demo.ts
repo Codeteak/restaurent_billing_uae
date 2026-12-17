@@ -154,15 +154,8 @@ describe("full workflow: orders + session + reports + reopen", () => {
     const o5 = await createOrderAction(
       bill("CARD", "WF Discount", [line(burger, 2), line(fries, 1)], { discountPct: 10 })
     );
-    // Discount may be admin-only on create — try as admin if cashier refused
-    let discountOrder = o5;
-    if (!o5.ok) {
-      session.current = admin;
-      discountOrder = await createOrderAction(
-        bill("CARD", "WF Discount", [line(burger, 2), line(fries, 1)], { discountPct: 10 })
-      );
-      session.current = cashier;
-    }
+    // Cashiers can give discounts too
+    const discountOrder = o5;
     expect(discountOrder.ok).toBe(true);
     if (!discountOrder.ok) throw new Error(discountOrder.error);
 

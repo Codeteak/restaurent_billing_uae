@@ -1,5 +1,5 @@
 /**
- * Admin bill discount, end to end on the local DB: real Server Actions → Postgres →
+ * Bill discount (admin and cashier), end to end on the local DB: real Server Actions → Postgres →
  * daily rollup → reports → receipts. Every amount below is worked out by hand.
  *
  *   npx vitest run -c vitest.integration.config.ts tests/integration/discount.int.test.ts
@@ -93,13 +93,13 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("admin bill discount", () => {
+describe("bill discount", () => {
   let k0: Awaited<ReturnType<typeof kpis>>;
   let burger0: { units: number; gross: number };
   let fries0: { units: number; gross: number };
   let order: OrderDTO;
 
-  it("a cashier cannot give a discount", async () => {
+  it("a cashier can give, change and remove a discount", async () => {
     k0 = await kpis();
     burger0 = await sku("BB-01");
     fries0 = await sku("FR-02");
@@ -107,7 +107,31 @@ describe("admin bill discount", () => {
     const res = await createOrderAction({
       ...base, items: [line("BB-01", 1)], discount: { type: "PERCENT", value: 10 },
     });
-    expect(res).toMatchObject({ ok: false, error: "Only the shop admin can give a discount" });
+    if (!res.ok) throw new Error(res.error);
+    orderIds.push(res.order.id);
+    // 39.00 − 3.90 = 35.10 + packaging 2.00
+    expect(res.order).toMatchObject({ discountType: "PERCENT", discountGross: "3.90", grandTotal: "37.10" });
+
+    const changed = await editOrderAction({
+      ...base, orderId: res.order.id, items: [line("BB-01", 1)], discount: { type: "AMOUNT", value: 4 },
+    });
+    if (!changed.ok) throw new Error(changed.error);
+    expect(changed.order).toMatchObject({ discountType: "AMOUNT", discountGross: "4.00", grandTotal: "37.00" });
+
+    const tooBig = await editOrderAction({
+      ...base, orderId: res.order.id, items: [line("BB-01", 1)], discount: { type: "AMOUNT", value: 50 },
+    });
+    expect(tooBig).toMatchObject({ ok: false, error: "Discount AED 50.00 is more than the items total AED 39.00" });
+
+    const removed = await editOrderAction({
+      ...base, orderId: res.order.id, items: [line("BB-01", 1)], discount: null,
+    });
+    if (!removed.ok) throw new Error(removed.error);
+    expect(removed.order).toMatchObject({ discountType: null, grandTotal: "41.00" });
+
+    as(admin);
+    const v = await voidOrderAction({ orderId: res.order.id, reason: "Test bill cancelled" });
+    expect(v.ok).toBe(true);
   });
 
   it("admin: 2 × Smash Burg 39 + Classic Fries 16, 10% off, packaging 2.00", async () => {
@@ -147,13 +171,8 @@ describe("admin bill discount", () => {
     expect(res).toMatchObject({ ok: false, error: "Discount AED 20.00 is more than the items total AED 16.00" });
   });
 
-  it("cashier edit keeps the admin's discount; removing it is refused", async () => {
+  it("cashier edit adds items under the admin's discount", async () => {
     as(cashier);
-    const refused = await editOrderAction({
-      ...base, orderId: order.id, items: [line("BB-01", 2), line("FR-02", 2)], discount: null,
-    });
-    expect(refused).toMatchObject({ ok: false, error: "Only the shop admin can change the discount on this bill" });
-
     const res = await editOrderAction({
       ...base, orderId: order.id, items: [line("BB-01", 2), line("FR-02", 2)],
       discount: { type: "PERCENT", value: 10 },
@@ -266,9 +285,10 @@ describe("admin bill discount", () => {
     expect(lines.some((l) => /Discount changed: .* to AED 5\.00 off/.test(l))).toBe(true);
     expect(lines.some((l) => /gave a discount of 100% \(AED 39\.00 off\)/.test(l))).toBe(true);
 
-    // The cashier only added items under the admin's 10%: no "discount changed" by the cashier
+    // The cashier's own discounts are logged under the cashier's name
     const byCashier = await listActivityAction({ type: "discounts", userId: cashier.id });
-    expect(byCashier.entries).toHaveLength(0);
+    expect(byCashier.entries.length).toBeGreaterThan(0);
+    expect(byCashier.entries.some((e) => /gave a discount of 10% \(AED 3\.90 off\)/.test(e.summary))).toBe(true);
     const cashierEdit = await listActivityAction({ type: "edits", userId: cashier.id });
     expect(cashierEdit.entries[0]!.details.join("\n")).toMatch(/Discount: 10% \(AED 9\.40 off\) → 10% \(AED 11\.00 off\)/);
 

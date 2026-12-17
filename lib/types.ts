@@ -149,7 +149,7 @@ export interface OrderDTO {
   extraChargeLabel?: string | null;
   extraChargeBaseExclTax: string;
   extraChargeTax: string;
-  /** Bill discount (admin only): what was typed and the amounts taken off the items. */
+  /** Bill discount (admin or cashier): what was typed and the amounts taken off the items. */
   discountType?: DiscountType | null;
   discountValue?: string;
   discountGross?: string;

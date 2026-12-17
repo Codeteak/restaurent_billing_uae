@@ -165,7 +165,7 @@ export function sumOrderTaxWithCharges(
   };
 }
 
-// ─── Bill discount (admin only) ─────────────────────────────────────────────
+// ─── Bill discount (admin or cashier) ─────────────────────────────────────────────
 //
 // A discount given at the time of sale lowers the taxable value (FTA), so it is
 // spread over the item lines and each line's net + VAT is reduced. Packaging and

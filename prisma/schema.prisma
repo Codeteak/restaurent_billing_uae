@@ -189,7 +189,7 @@ model Order {
   extraChargeBaseExclTax Decimal       @default(0) @db.Decimal(12, 2)
   extraChargeTax         Decimal       @default(0) @db.Decimal(12, 2)
   /**
-   * Bill discount (admin only), on items — never on packaging / extra charge.
+   * Bill discount (admin or cashier), on items — never on packaging / extra charge.
    * discountValue is what was typed (10 = 10% or AED 10); gross/base/tax are the
    * amounts taken off. Item lines are stored AFTER their share of the discount.
    */

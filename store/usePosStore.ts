@@ -28,7 +28,7 @@ type PosState = {
   packagingChargeAed: number;
   extraChargeAed: number;
   extraChargeLabel: string;
-  /** Bill discount — only the shop admin can set it (server enforces). */
+  /** Bill discount — admin or cashier can set it. */
   discount: BillDiscount | null;
   editingOrderId: string | null;
   customerError: string | null;

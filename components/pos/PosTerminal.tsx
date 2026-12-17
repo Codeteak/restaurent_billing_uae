@@ -57,10 +57,10 @@ import { ChevronDown, ChevronUp, Loader2, Minus, Plus, Search, SlidersHorizontal
 const GRID_PAGE = 60;
 const EXTRA_LABEL_TAGS = ["Delivery", "Service", "Tip", "Packing"] as const;
 
-/** Quick percentages for the admin discount. */
+/** Quick percentages for the bill discount. */
 const DISCOUNT_PRESETS = [5, 10, 15, 20] as const;
 
-export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
+export function PosTerminal() {
   const searchRef = useRef<HTMLInputElement>(null);
   const { settings: shopSettings } = useShopSettings();
   const settings = shopSettings ? mergePrintSettings(shopSettings) : null;
@@ -245,11 +245,6 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
     if (sessionBlock) {
       toast.error(sessionBlock);
       if (!shift) setStartSessionOpen(true);
-      return;
-    }
-    if (cart.discount && !isAdmin && !cart.editingOrderId) {
-      toast.error("Only the shop admin can give a discount — remove it or switch to admin");
-      setBillDetailsOpen(true);
       return;
     }
     const discountError = cart.getTotals(chargeTaxRate).discountError;
@@ -574,7 +569,7 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
             onClick={() => setBillDetailsOpen((o) => !o)}
           >
             <span>
-              {isAdmin ? "Notes, charges & discount" : "Notes & charges"}
+              Notes, charges &amp; discount
               {(store.packagingChargeAed > 0 ||
                 store.extraChargeAed > 0 ||
                 store.discount ||
@@ -655,10 +650,9 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
                   />
                 </div>
               )}
-              {isAdmin ? (
-                <div className="space-y-1.5 rounded-md border border-dashed p-1.5">
+              <div className="space-y-1.5 rounded-md border border-dashed p-1.5">
                   <div className="flex items-center justify-between text-xs font-medium">
-                    <span>Discount (admin only)</span>
+                    <span>Discount</span>
                     {store.discount && (
                       <button
                         type="button"
@@ -736,24 +730,6 @@ export function PosTerminal({ isAdmin = false }: { isAdmin?: boolean }) {
                     On items only — packaging and extra charges are not discounted.
                   </p>
                 </div>
-              ) : (
-                store.discount && (
-                  <p className="text-[11px] rounded-md bg-amber-50 text-amber-900 px-2 py-1">
-                    {store.editingOrderId
-                      ? "This bill has a discount from the admin. It stays as it is; only the admin can change it."
-                      : "Only the shop admin can give a discount."}
-                    {!store.editingOrderId && (
-                      <button
-                        type="button"
-                        className="ml-1 underline underline-offset-2"
-                        onClick={() => store.setDiscount(null)}
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </p>
-                )
-              )}
             </div>
           )}
         </div>
