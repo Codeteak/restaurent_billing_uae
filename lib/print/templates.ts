@@ -428,9 +428,9 @@ export function renderPrintJobHtml(job: PrintJob): string {
   return `<div class="ticket">${pre(text.slice(0, m.index))}${tokenHtml(m[1]!)}${pre(after)}</div>`;
 }
 
-/** Big token. Black on white in a thick frame: browsers often leave out black backgrounds when printing. */
+/** Token on its own centred line, bold and larger than the rest. */
 function tokenHtml(token: number | string): string {
-  return `<div class="token"><span class="token-label">TOKEN</span><span class="token-no">${escapeHtml(String(token))}</span></div>`;
+  return `<div class="token">${escapeHtml(tokenText(token))}</div>`;
 }
 
 function escapeHtml(s: string) {

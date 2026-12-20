@@ -49,7 +49,7 @@ export interface PrinterStatus {
 }
 
 /**
- * The token's own line on every ticket. Printed big: the ESC/POS encoder and the HTML
+ * The token's own line on every ticket. Printed larger: the ESC/POS encoder and the HTML
  * print both look for the first line like this (nothing above it is typed by staff).
  */
 export const tokenText = (token: number | string) => `TOKEN #${token}`;

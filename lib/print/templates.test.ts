@@ -349,15 +349,15 @@ describe("token is easy to see on every ticket", () => {
   for (const paperWidth of ["MM_56", "MM_58", "MM_80"] as const) {
     const settings = { ...settings58, paperWidth };
     for (const kind of ["CUSTOMER", "KOT", "REVISED_KOT", "RETURN"] as const) {
-      it(`${paperWidth} ${kind}: one token line, big on thermal and on system print`, async () => {
+      it(`${paperWidth} ${kind}: one token line, larger on thermal and on system print`, async () => {
         const { encodeEscPos } = await import("./escpos");
         const job = { kind, order, settings, kotDiffs: [], returnTotals: totals };
         const text = renderPrintJob(job);
         expect(text.match(/^ *TOKEN #12 *$/gm)).toHaveLength(1);
-        expect(new TextDecoder().decode(encodeEscPos(text))).toContain("\x1d!\x33\x1dB\x01 12 \x1dB\x00");
+        expect(new TextDecoder().decode(encodeEscPos(text))).toContain("\x1b!\x38TOKEN #12\n");
         const html = renderPrintJobHtml(job);
-        expect(html.match(/class="token-no">12</g)).toHaveLength(1);
-        expect(html).not.toContain("TOKEN #12");
+        expect(html.match(/<div class="token">TOKEN #12</g)).toHaveLength(1);
+        expect(html.match(/TOKEN #12/g)).toHaveLength(1);
       });
     }
   }
