@@ -1,5 +1,7 @@
 /** Minimal ESC/POS text encoder with chunked BLE-friendly writes + paper cut. */
 
+import { TOKEN_LINE_RE } from "./types";
+
 const ESC = 0x1b;
 const GS = 0x1d;
 
@@ -51,6 +53,44 @@ export function toPrinterText(text: string): string {
   return dropArabic(text.replace(PRINTER_SAFE_RE, (c) => PRINTER_SAFE[c] ?? c));
 }
 
+/** Number size: up to 4x the normal letters, smaller only if a long token would not fit. */
+const TOKEN_SCALE = 4;
+/** Paper lines the big token uses on top of its one text line: "TOKEN" 2 + number 4 - 1. */
+const TOKEN_EXTRA_LINES = 5;
+
+/**
+ * "TOKEN" in bold double size, then the number 4x, white on black. ESC ! comes before
+ * GS ! so a basic printer that ignores GS ! still prints the number in double size.
+ */
+function tokenBytes(token: string, width: number): number[] {
+  const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const number = ` ${token} `;
+  const scale = Math.max(1, Math.min(TOKEN_SCALE, Math.floor(width / number.length)));
+  const n = scale - 1;
+  return [
+    ESC, 0x61, 0x01, // centre
+    ESC, 0x21, 0x38, // bold, double height, double width
+    ...ascii("TOKEN"), 0x0a,
+    GS, 0x21, (n << 4) | n,
+    GS, 0x42, 0x01, // white on black
+    ...ascii(number),
+    GS, 0x42, 0x00,
+    0x0a,
+    GS, 0x21, 0x00,
+    ESC, 0x21, 0x00,
+    ESC, 0x61, 0x00,
+  ];
+}
+
+/** Ticket text as bytes, with the token line replaced by the big one. */
+function encodeBody(text: string): Uint8Array {
+  const enc = new TextEncoder();
+  const m = TOKEN_LINE_RE.exec(text);
+  if (!m) return enc.encode(text);
+  const after = text.slice(m.index + m[0].length).replace(/^\n/, "");
+  return Uint8Array.from([...enc.encode(text.slice(0, m.index)), ...tokenBytes(m[1]!, m[0].length), ...enc.encode(after)]);
+}
+
 /**
  * Encode receipt text as ESC/POS.
  * Professional POS: feed + partial cut between tickets; full cut optional on last.
@@ -64,7 +104,7 @@ export function encodeEscPos(
 
   const init = [ESC, 0x40];
   const alignLeft = [ESC, 0x61, 0x00];
-  const body = new TextEncoder().encode(toPrinterText(text));
+  const body = encodeBody(toPrinterText(text));
   const feeds = new Array(Math.max(0, feedLines)).fill(0x0a);
 
   // GS V 66 n = feed n units then partial cut; GS V 65 n = full cut
@@ -113,7 +153,7 @@ export async function writeChunks(
 export const PRINT_MS_PER_LINE = 75;
 
 export function estimatePrintMs(text: string, feedLines = 3): number {
-  const lines = text.split("\n").length + feedLines;
+  const lines = text.split("\n").length + feedLines + (TOKEN_LINE_RE.test(text) ? TOKEN_EXTRA_LINES : 0);
   return lines * PRINT_MS_PER_LINE;
 }
 

@@ -48,6 +48,13 @@ export interface PrinterStatus {
   deviceName?: string;
 }
 
+/**
+ * The token's own line on every ticket. Printed big: the ESC/POS encoder and the HTML
+ * print both look for the first line like this (nothing above it is typed by staff).
+ */
+export const tokenText = (token: number | string) => `TOKEN #${token}`;
+export const TOKEN_LINE_RE = /^ *TOKEN #(\d+) *$/m;
+
 export const CHARS_PER_LINE: Record<PaperWidth, number> = {
   MM_56: 30,
   MM_58: 32,

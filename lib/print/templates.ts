@@ -1,6 +1,6 @@
 import type { KotLineDiff, LineModifier, OrderDTO, ShopSettingsDTO } from "@/lib/types";
 import { formatModifier } from "@/lib/modifiers";
-import { CHARS_PER_LINE, isNarrowPaper, type PrintJob } from "./types";
+import { CHARS_PER_LINE, TOKEN_LINE_RE, isNarrowPaper, tokenText, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
 export const MONEY_WIDTH = 10; // e.g. " 99999.99"
@@ -209,8 +209,8 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   lines.push(center(w, TAX_INVOICE_TITLE_AR));
   lines.push(divider(w));
 
+  lines.push(center(w, tokenText(order.tokenNumber)));
   lines.push(metaLine(w, "Invoice #", order.orderNumber));
-  lines.push(metaLine(w, "Token", String(order.tokenNumber)));
   lines.push(metaLine(w, "Date", formatDubai(new Date(order.createdAt))));
   if (order.customerName) lines.push(metaLine(w, "Customer", order.customerName));
   if (order.customerPhone) lines.push(metaLine(w, "Phone", order.customerPhone));
@@ -282,7 +282,7 @@ export function renderKot(
   const lines: string[] = [];
   lines.push(center(w, settings.shopName));
   lines.push(center(w, revised ? "*** REVISED KOT ***" : "NEW ORDER"));
-  lines.push(center(w, `TOKEN #${order.tokenNumber}`));
+  lines.push(center(w, tokenText(order.tokenNumber)));
   lines.push(...kotCustomerLines(w, order.customerName));
   lines.push(center(w, order.orderNumber));
   lines.push(center(w, formatDubai(new Date(order.updatedAt || order.createdAt))));
@@ -352,6 +352,7 @@ export function renderReturnReceipt(
   lines.push(center(w, CREDIT_NOTE_TITLE));
   lines.push(center(w, CREDIT_NOTE_TITLE_AR));
   lines.push(divider(w));
+  lines.push(center(w, tokenText(order.tokenNumber)));
   const cn = creditNoteNumber(totals.returnId);
   if (cn) lines.push(metaLine(w, "Credit Note #", cn));
   lines.push(metaLine(w, "Orig. Invoice", order.orderNumber));
@@ -419,7 +420,17 @@ export function renderPrintJobHtml(job: PrintJob): string {
       }
     );
   }
-  return `<pre class="receipt-pre">${escapeHtml(text)}</pre>`;
+  // KOT: the ticket text as it is, with the token line swapped for the big one
+  const pre = (t: string) => (t ? `<pre class="receipt-pre">${escapeHtml(t)}</pre>` : "");
+  const m = TOKEN_LINE_RE.exec(text);
+  if (!m) return pre(text);
+  const after = text.slice(m.index + m[0].length).replace(/^\n/, "");
+  return `<div class="ticket">${pre(text.slice(0, m.index))}${tokenHtml(m[1]!)}${pre(after)}</div>`;
+}
+
+/** Big token. Black on white in a thick frame: browsers often leave out black backgrounds when printing. */
+function tokenHtml(token: number | string): string {
+  return `<div class="token"><span class="token-label">TOKEN</span><span class="token-no">${escapeHtml(String(token))}</span></div>`;
 }
 
 function escapeHtml(s: string) {
@@ -472,8 +483,8 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     <div class="center title">${TAX_INVOICE_TITLE}</div>
     <div class="center" dir="rtl">${TAX_INVOICE_TITLE_AR}</div>
     <hr/>
+    ${tokenHtml(order.tokenNumber)}
     <div class="row"><span>Invoice #</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
-    <div class="row"><span>Token</span><span>${order.tokenNumber}</span></div>
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date(order.createdAt)))}</span></div>
     ${order.customerName ? `<div class="row"><span>Customer</span><span>${escapeHtml(order.customerName)}</span></div>` : ""}
     ${order.customerPhone ? `<div class="row"><span>Phone</span><span>${escapeHtml(order.customerPhone)}</span></div>` : ""}
@@ -525,6 +536,7 @@ function renderReturnReceiptHtml(
     <div class="center title">${CREDIT_NOTE_TITLE}</div>
     <div class="center" dir="rtl">${CREDIT_NOTE_TITLE_AR}</div>
     <hr/>
+    ${tokenHtml(order.tokenNumber)}
     ${cn ? `<div class="row"><span>Credit Note #</span><span class="mono">${escapeHtml(cn)}</span></div>` : ""}
     <div class="row"><span>Orig. Invoice</span><span class="mono">${escapeHtml(order.orderNumber)}</span></div>
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(returnedAt))}</span></div>

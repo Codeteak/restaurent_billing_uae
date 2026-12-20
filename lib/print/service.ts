@@ -170,6 +170,13 @@ function printStyles(widthMm: number, chars: number) {
       line-height: 1.3; white-space: pre; overflow: hidden;
       font-variant-ligatures: none;
     }
+    .ticket { width: fit-content; max-width: 100%; } /* token centred over the KOT text */
+    .token {
+      margin: 4px auto 6px; padding: 2px 10px 4px; width: fit-content; max-width: 100%;
+      border: 3px solid #000; text-align: center; font-weight: 700; page-break-inside: avoid;
+    }
+    .token-label { display: block; font-size: 14px; line-height: 1.2; letter-spacing: 0.15em; }
+    .token-no { display: block; font-size: 48px; line-height: 1; }
     .center { text-align: center; word-break: break-word; }
     .bold { font-weight: 700; }
     .title { font-weight: 700; margin: 2px 0 4px; letter-spacing: 0.04em; }

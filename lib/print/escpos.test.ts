@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeEscPos, toPrinterText } from "./escpos";
+import { encodeEscPos, estimatePrintMs, toPrinterText, PRINT_MS_PER_LINE } from "./escpos";
 
 describe("printer-safe text", () => {
   it("turns symbols a thermal printer cannot print into plain ASCII", () => {
@@ -31,5 +31,40 @@ describe("printer-safe text", () => {
   it("the encoded ticket body has no arrow bytes", () => {
     const bytes = encodeEscPos("[↓] 1x Fries", { cut: "none", feedLines: 0 });
     expect(new TextDecoder().decode(bytes)).toContain("[v] 1x Fries");
+  });
+});
+
+describe("big token", () => {
+  const enc = (t: string) => [...encodeEscPos(t, { cut: "none", feedLines: 0 })].slice(5); // after init + align
+  const str = (b: number[]) => String.fromCharCode(...b);
+  const ticket = (token: string, w = 30) => ["SHOP".padEnd(w), `TOKEN #${token}`.padStart(20).padEnd(w), "1x Fries".padEnd(w)].join("\n");
+
+  it("prints the number 4x, white on black, then goes back to normal", () => {
+    const out = str(enc(ticket("12")));
+    expect(out).toBe(
+      "SHOP".padEnd(30) + "\n" +
+        "\x1ba\x01\x1b!\x38TOKEN\n" +
+        "\x1d!\x33\x1dB\x01 12 \x1dB\x00\n" +
+        "\x1d!\x00\x1b!\x00\x1ba\x00" +
+        "1x Fries".padEnd(30)
+    );
+  });
+  it("a long token gets smaller instead of wrapping, on every paper", () => {
+    for (const w of [30, 32, 48]) {
+      for (const t of ["1", "999", "12345", "123456789"]) {
+        const size = /\x1d!([\s\S])\x1dB/.exec(str(enc(ticket(t, w))))![1]!.charCodeAt(0);
+        expect((t.length + 2) * ((size >> 4) + 1)).toBeLessThanOrEqual(w);
+        expect(size >> 4).toBe(size & 15);
+      }
+    }
+  });
+  it("only the ticket's own token is enlarged, not the same words in a note", () => {
+    const out = str(enc(`${ticket("7")}\nTOKEN #8`));
+    expect(out.split("\x1dB\x01").length - 1).toBe(1);
+    expect(out.endsWith("\nTOKEN #8")).toBe(true);
+  });
+  it("text without a token is unchanged, and the print time counts the big lines", () => {
+    expect(str(enc("DAILY CLOSING\nTotal"))).toBe("DAILY CLOSING\nTotal");
+    expect(estimatePrintMs(ticket("7")) - estimatePrintMs("a\nb\nc")).toBe(5 * PRINT_MS_PER_LINE);
   });
 });
