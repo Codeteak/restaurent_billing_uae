@@ -442,6 +442,12 @@ export function ReportsClient() {
                   </tr>
                 </tfoot>
               </table>
+              {summary.splitCount > 0 && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {summary.splitCount} {summary.splitCount === 1 ? "bill was" : "bills were"} paid part in cash and part by
+                  card. Each is in both the Card and Cash count, and only once in the total.
+                </p>
+              )}
               {!(summary.reconcile.equalsNetSales && summary.reconcile.equalsVat) && (
                 <p className="mt-2 text-xs text-amber-700">
                   Payment totals differ from the daily summary — run “Recalculate / Verify Totals”.

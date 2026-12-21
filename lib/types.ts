@@ -120,6 +120,8 @@ export interface OrderListDTO {
   tokenNumber: number;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
+  /** Cash part of a bill paid part cash, part card (null = one payment type). */
+  cashPaid?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
   packagingGross: string;
@@ -137,6 +139,8 @@ export interface OrderDTO {
   tokenNumber: number;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
+  /** Cash part of a bill paid part cash, part card (null = one payment type). */
+  cashPaid?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
   kitchenNotes?: string | null;

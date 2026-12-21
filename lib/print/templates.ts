@@ -1,5 +1,6 @@
 import type { KotLineDiff, LineModifier, OrderDTO, ShopSettingsDTO } from "@/lib/types";
 import { formatModifier } from "@/lib/modifiers";
+import { isSplitPayment, paymentLabel, paymentParts } from "@/lib/payments";
 import { CHARS_PER_LINE, TOKEN_LINE_RE, isNarrowPaper, tokenText, type PrintJob } from "./types";
 import { formatDubai } from "@/lib/timezone";
 
@@ -193,6 +194,28 @@ export function creditNoteNumber(returnId: string | undefined): string | null {
   return returnId ? `CN-${returnId.slice(-8).toUpperCase()}` : null;
 }
 
+/** Under the total of a bill paid part cash, part card. */
+function splitRows(order: OrderDTO): Array<[string, string]> {
+  if (!isSplitPayment(order)) return [];
+  const { cashFils, cardFils } = paymentParts(order);
+  return [
+    ["Paid in cash", filsStr(cashFils)],
+    ["Paid by card", filsStr(cardFils)],
+  ];
+}
+
+/** Under the refund of such a bill: only the parts that are given back. */
+function refundRows(totals: ReturnTotals): Array<[string, string]> {
+  const rows: Array<[string, string]> = [
+    ["Back in cash", totals.refundCash ?? "0"],
+    ["Back to card", totals.refundCard ?? "0"],
+  ];
+  return rows.filter(([, v]) => Number(v) > 0).map(([l, v]) => [l, filsStr(-fils(v))]);
+}
+
+const rowsHtml = (rows: Array<[string, string]>) =>
+  rows.map(([l, v]) => `<div class="row"><span>${l}</span><span class="amt">${v}</span></div>`).join("");
+
 export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO): string {
   const w = CHARS_PER_LINE[settings.paperWidth];
   const narrow = isNarrowPaper(settings.paperWidth);
@@ -214,7 +237,7 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   lines.push(metaLine(w, "Date", formatDubai(new Date(order.createdAt))));
   if (order.customerName) lines.push(metaLine(w, "Customer", order.customerName));
   if (order.customerPhone) lines.push(metaLine(w, "Phone", order.customerPhone));
-  lines.push(metaLine(w, "Pay", order.paymentMethod));
+  lines.push(metaLine(w, "Pay", paymentLabel(order)));
   lines.push(divider(w));
 
   for (const item of order.items) {
@@ -242,6 +265,7 @@ export function renderCustomerReceipt(order: OrderDTO, settings: ShopSettingsDTO
   );
   lines.push(columns(w, narrow ? "VAT AED" : "Total VAT AED", money(order.totalTax)));
   lines.push(columns(w, narrow ? "TOTAL AED" : "GRAND TOTAL AED", money(order.grandTotal)));
+  for (const [label, amount] of splitRows(order)) lines.push(columns(w, label, amount));
   lines.push(divider(w));
   lines.push(center(w, "Thank you / شكراً"));
   lines.push(center(w, "Powered by Codeteak"));
@@ -378,6 +402,7 @@ export function renderReturnReceipt(
   lines.push(columns(w, narrow ? "Net excl." : "Net (Excl VAT)", money(totals.subtotalExclTax)));
   lines.push(columns(w, narrow ? "VAT AED" : "Total VAT AED", money(totals.totalTax)));
   lines.push(columns(w, "REFUND AED", money(totals.grandTotal)));
+  for (const [label, amount] of refundRows(totals)) lines.push(columns(w, label, amount));
   lines.push(divider(w));
   lines.push("");
   return finishLines(lines, w);
@@ -488,7 +513,7 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     <div class="row"><span>Date</span><span class="small">${escapeHtml(formatDubai(new Date(order.createdAt)))}</span></div>
     ${order.customerName ? `<div class="row"><span>Customer</span><span>${escapeHtml(order.customerName)}</span></div>` : ""}
     ${order.customerPhone ? `<div class="row"><span>Phone</span><span>${escapeHtml(order.customerPhone)}</span></div>` : ""}
-    <div class="row"><span>Pay</span><span>${escapeHtml(order.paymentMethod)}</span></div>
+    <div class="row"><span>Pay</span><span>${escapeHtml(paymentLabel(order))}</span></div>
     <hr/>
     ${items}
     ${
@@ -513,6 +538,7 @@ function renderCustomerReceiptHtml(order: OrderDTO, settings: ShopSettingsDTO): 
     <div class="row"><span>Subtotal excl. VAT</span><span class="amt">${Number(order.subtotalExclTax).toFixed(2)}</span></div>
     <div class="row"><span>Total VAT AED</span><span class="amt">${Number(order.totalTax).toFixed(2)}</span></div>
     <div class="row total"><span>GRAND TOTAL AED</span><span class="amt">${Number(order.grandTotal).toFixed(2)}</span></div>
+    ${rowsHtml(splitRows(order))}
     <hr/>
     <div class="center small">Thank you / شكراً</div>
     <div class="center small">Powered by Codeteak</div>
@@ -561,6 +587,7 @@ function renderReturnReceiptHtml(
     <div class="row"><span>Net excl. VAT</span><span class="amt">${escapeHtml(Number(totals.subtotalExclTax).toFixed(2))}</span></div>
     <div class="row"><span>Total VAT AED</span><span class="amt">${escapeHtml(Number(totals.totalTax).toFixed(2))}</span></div>
     <div class="row total"><span>REFUND AED</span><span class="amt">${escapeHtml(Number(totals.grandTotal).toFixed(2))}</span></div>
+    ${rowsHtml(refundRows(totals))}
     <hr/>
   </div>`;
 }

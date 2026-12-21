@@ -367,6 +367,8 @@ export const cartLineSchema = z.object({
 });
 
 const optionalChargeAed = z.coerce.number().min(0).max(500).default(0).transform(roundAed);
+/** Bill paid part cash, part card: the cash part. null / missing = one payment type. */
+const cashPart = z.number().finite().max(1_000_000).transform(roundAed).nullable().optional();
 const optionalChargeLabel = z.string().max(60).optional().nullable();
 export const MAX_CART_LINES = 300;
 /** AED 1,000,000 per bill — keeps every order and day inside the DB column limits. */
@@ -403,6 +405,7 @@ export const createOrderSchema = z.object({
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
   paymentMethod: z.enum(["CARD", "CASH"]).default("CARD"),
+  cashPaid: cashPart,
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
@@ -423,6 +426,7 @@ export const editOrderSchema = z.object({
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
   paymentMethod: z.enum(["CARD", "CASH"]),
+  cashPaid: cashPart,
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,
   extraChargeLabel: optionalChargeLabel,
@@ -443,6 +447,8 @@ export const processReturnSchema = z.object({
     z.string().max(500)
   ),
   items: z.array(returnItemSchema).min(1),
+  /** Split bill, part return: which part is given back first. */
+  refundFirst: z.enum(["CASH", "CARD"]).default("CASH"),
 });
 
 export const voidOrderSchema = z.object({

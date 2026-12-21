@@ -22,6 +22,7 @@ import {
   totalsReconcile,
   type BillDiscount,
 } from "@/lib/tax/vat";
+import { type PaymentParts, isSplitPayment, paymentParts, splitPaymentError, splitRefund } from "@/lib/payments";
 import { decimalToNumber, decimalToString, filsToDecimal } from "@/lib/money";
 import {
   dubaiDateKey,
@@ -54,6 +55,7 @@ import {
   DrawerQuestionError,
   editLedgerRows,
   lockOpenShift,
+  paymentLedgerRows,
   resolveLedgerShift,
   shiftErrorForNewBill,
   writeLedger,
@@ -95,6 +97,7 @@ function mapOrder(
     tokenNumber: number;
     status: OrderDTO["status"];
     paymentMethod: PaymentMethod;
+    cashPaid?: Prisma.Decimal | null;
     customerName: string | null;
     customerPhone: string | null;
     kitchenNotes: string | null;
@@ -126,6 +129,7 @@ function mapOrder(
     tokenNumber: order.tokenNumber,
     status: order.status,
     paymentMethod: order.paymentMethod,
+    cashPaid: order.cashPaid == null ? null : decimalToString(order.cashPaid),
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     kitchenNotes: order.kitchenNotes,
@@ -263,6 +267,25 @@ function buildOrderTotals(
 
 const BILL_TOO_LARGE = "Bill total exceeds AED 1,000,000 — split the order";
 const billTooLarge = (grandTotal: Prisma.Decimal) => toFils(Number(grandTotal)) > MAX_BILL_FILS;
+
+/** Payment as stored: a split bill is CARD + its cash part (checked against the bill total). */
+function resolvePayment(
+  input: { paymentMethod: PaymentMethod; cashPaid?: number | null },
+  grandTotal: Prisma.Decimal
+):
+  | { ok: true; paymentMethod: PaymentMethod; cashPaid: Prisma.Decimal | null }
+  | { ok: false; error: string } {
+  if (input.cashPaid == null) return { ok: true, paymentMethod: input.paymentMethod, cashPaid: null };
+  const cashFils = toFils(input.cashPaid);
+  const error = splitPaymentError(cashFils, toFils(decimalToNumber(grandTotal)));
+  return error ? { ok: false, error } : { ok: true, paymentMethod: "CARD", cashPaid: filsToDecimal(cashFils) };
+}
+
+const cashPaidNumber = (v: Prisma.Decimal | null) => (v == null ? null : decimalToNumber(v));
+
+/** Activity-log view of the cash part (only on split bills). */
+const auditSplit = (o: { cashPaid: Prisma.Decimal | null }) =>
+  o.cashPaid == null ? {} : { cashPaid: decimalToString(o.cashPaid) };
 
 /** An AED discount bigger than the items is a typing mistake — refuse instead of a free bill. */
 function discountTooLarge(discount: BillDiscount | null, itemsGrossFils: number): string | null {
@@ -653,11 +676,14 @@ async function createOrder(input: unknown) {
   const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
   if (tooBig) return { ok: false as const, error: tooBig };
   if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
+  const payment = resolvePayment(parsed.data, built.grandTotal);
+  if (!payment.ok) return { ok: false as const, error: payment.error };
   // One instant for both the row and its rollup day (no split across Dubai midnight)
   const createdAt = new Date();
   const dateKey = dubaiDateKey(createdAt);
   const summaryDelta = orderCreateDelta({
-    paymentMethod: parsed.data.paymentMethod,
+    paymentMethod: payment.paymentMethod,
+    cashPaid: cashPaidNumber(payment.cashPaid),
     grandTotal: Number(built.grandTotal),
     totalTax: Number(built.totalTax),
     packagingGross: Number(built.packagingGross),
@@ -690,7 +716,8 @@ async function createOrder(input: unknown) {
           createdAt,
           clientRequestId,
           status: "COMPLETED",
-          paymentMethod: parsed.data.paymentMethod,
+          paymentMethod: payment.paymentMethod,
+          cashPaid: payment.cashPaid,
           customerName: customer.name ?? null,
           customerPhone: customer.phone ?? null,
           kitchenNotes: parsed.data.kitchenNotes
@@ -715,19 +742,17 @@ async function createOrder(input: unknown) {
             tokenNumber: created.tokenNumber,
             grandTotal: String(created.grandTotal),
             paymentMethod: created.paymentMethod,
+            ...auditSplit(created),
             ...(auditDiscount(created) ? { discount: auditDiscount(created) } : {}),
           },
         },
       });
 
-      await writeLedger(tx, { shiftId: shift!.id, userId: user.id, at: createdAt }, [
-        {
-          kind: "SALE",
-          method: created.paymentMethod,
-          amountFils: toFils(decimalToNumber(created.grandTotal)),
-          orderId: created.id,
-        },
-      ]);
+      await writeLedger(
+        tx,
+        { shiftId: shift!.id, userId: user.id, at: createdAt },
+        paymentLedgerRows(paymentParts(created), 1, { kind: "SALE", orderId: created.id })
+      );
 
       const given = auditDiscount(created);
       if (given) {
@@ -745,6 +770,7 @@ async function createOrder(input: unknown) {
               itemsBeforeDiscount: fromFils(built.itemsGrossBeforeDiscountFils).toFixed(2),
               grandTotal: decimalToString(created.grandTotal),
               paymentMethod: created.paymentMethod,
+              ...auditSplit(created),
               customerName: created.customerName,
               items: auditItems(created.items),
             },
@@ -836,6 +862,8 @@ async function editOrder(input: unknown) {
   const tooBig = discountTooLarge(discount, built.itemsGrossBeforeDiscountFils);
   if (tooBig) return { ok: false as const, error: tooBig };
   if (billTooLarge(built.grandTotal)) return { ok: false as const, error: BILL_TOO_LARGE };
+  const payment = resolvePayment(parsed.data, built.grandTotal);
+  if (!payment.ok) return { ok: false as const, error: payment.error };
   const diffs = computeKotDiffs(
     existing.items.map((i) => ({
       sku: i.sku,
@@ -848,8 +876,10 @@ async function editOrder(input: unknown) {
   );
   const dateKey = dubaiDateKey(existing.createdAt);
   const summaryDelta = orderEditDelta({
-    paymentMethod: parsed.data.paymentMethod,
+    paymentMethod: payment.paymentMethod,
+    cashPaid: cashPaidNumber(payment.cashPaid),
     prevPaymentMethod: existing.paymentMethod,
+    prevCashPaid: cashPaidNumber(existing.cashPaid),
     prevGrandTotal: decimalToNumber(existing.grandTotal),
     prevTotalTax: decimalToNumber(existing.totalTax),
     prevPackagingGross: decimalToNumber(existing.packagingGross),
@@ -889,10 +919,8 @@ async function editOrder(input: unknown) {
         order: existing,
         rows: editLedgerRows({
           orderId: existing.id,
-          prevMethod: existing.paymentMethod,
-          prevTotalFils: toFils(decimalToNumber(existing.grandTotal)),
-          nextMethod: parsed.data.paymentMethod,
-          nextTotalFils: toFils(Number(built.grandTotal)),
+          prev: existing,
+          next: { paymentMethod: payment.paymentMethod, cashPaid: payment.cashPaid, grandTotal: built.grandTotal },
         }),
         answer: parsed.data.drawer,
       });
@@ -901,7 +929,8 @@ async function editOrder(input: unknown) {
         where: { id: existing.id },
         data: {
           status: "EDITED",
-          paymentMethod: parsed.data.paymentMethod,
+          paymentMethod: payment.paymentMethod,
+          cashPaid: payment.cashPaid,
           customerName: customer.name ?? null,
           customerPhone: customer.phone ?? null,
           kitchenNotes: parsed.data.kitchenNotes
@@ -928,6 +957,7 @@ async function editOrder(input: unknown) {
             items: auditItems(existing.items),
             itemCount: existing.items.length,
             paymentMethod: existing.paymentMethod,
+            ...auditSplit(existing),
             customerName: existing.customerName,
             customerPhone: existing.customerPhone,
             kitchenNotes: existing.kitchenNotes,
@@ -944,6 +974,7 @@ async function editOrder(input: unknown) {
             items: auditItems(order.items),
             itemCount: order.items.length,
             paymentMethod: order.paymentMethod,
+            ...auditSplit(order),
             customerName: order.customerName,
             customerPhone: order.customerPhone,
             kitchenNotes: order.kitchenNotes,
@@ -980,6 +1011,7 @@ async function editOrder(input: unknown) {
               itemsBeforeDiscount: fromFils(built.itemsGrossBeforeDiscountFils).toFixed(2),
               grandTotal: decimalToString(order.grandTotal),
               paymentMethod: order.paymentMethod,
+              ...auditSplit(order),
               customerName: order.customerName,
               items: auditItems(order.items),
             },
@@ -1057,6 +1089,7 @@ async function voidOrder(input: unknown) {
 
       const summaryDelta = orderVoidDelta({
         paymentMethod: locked.paymentMethod,
+        cashPaid: cashPaidNumber(locked.cashPaid),
         grandTotal: decimalToNumber(locked.grandTotal),
         totalTax: decimalToNumber(locked.totalTax),
         packagingGross: decimalToNumber(locked.packagingGross),
@@ -1069,15 +1102,11 @@ async function voidOrder(input: unknown) {
       const ledger = resolveLedgerShift({
         shift: await lockOpenShift(tx),
         order: locked,
-        rows: [
-          {
-            kind: "VOID",
-            method: locked.paymentMethod,
-            amountFils: -toFils(decimalToNumber(locked.grandTotal)),
-            orderId: locked.id,
-            reason: sanitizeText(parsed.data.reason, 200),
-          },
-        ],
+        rows: paymentLedgerRows(paymentParts(locked), -1, {
+          kind: "VOID",
+          orderId: locked.id,
+          reason: sanitizeText(parsed.data.reason, 200),
+        }),
         answer: parsed.data.drawer,
       });
       await writeLedger(tx, { shiftId: ledger.shiftId, userId: user.id, at: new Date() }, ledger.rows);
@@ -1100,6 +1129,7 @@ async function voidOrder(input: unknown) {
             orderNumber: locked.orderNumber,
             tokenNumber: locked.tokenNumber,
             paymentMethod: locked.paymentMethod,
+            ...auditSplit(locked),
             customerName: locked.customerName,
             customerPhone: locked.customerPhone,
             billMadeBy: updated.createdBy?.name ?? null,
@@ -1189,6 +1219,8 @@ async function processReturn(input: unknown) {
     fullReturn: boolean;
     returnedMap: Map<string, number>;
     discountFils: number;
+    /** Split bill only: how the refund is given back. */
+    refund: PaymentParts | null;
   };
 
   let result: ReturnTxResult;
@@ -1351,18 +1383,33 @@ async function processReturn(input: unknown) {
         include: { items: { orderBy: { id: "asc" } } },
       });
 
-      // Refund is paid back the way the bill was paid, in the session open now
+      // Refund is paid back the way the bill was paid, in the session open now. Split bill:
+      // from what is left of the cash and card parts after earlier returns of this bill.
+      const split = isSplitPayment(current);
+      let refund: PaymentParts;
+      if (split) {
+        const paid = paymentParts(current);
+        const earlier = await tx.shiftEntry.findMany({
+          where: { orderId: order.id, kind: "REFUND" },
+          select: { method: true, amount: true },
+        });
+        const given = (m: PaymentMethod) =>
+          earlier.filter((e) => e.method === m).reduce((s, e) => s - toFils(decimalToNumber(e.amount)), 0);
+        refund = splitRefund({
+          refundFils: Math.abs(totalFils),
+          cashLeftFils: paid.cashFils - given("CASH"),
+          cardLeftFils: paid.cardFils - given("CARD"),
+          first: parsed.data.refundFirst,
+        });
+      } else {
+        refund = paymentParts({ paymentMethod: current.paymentMethod, grandTotal: fromFils(Math.abs(totalFils)) });
+      }
       const shift = await lockOpenShift(tx);
-      await writeLedger(tx, { shiftId: shift?.id ?? null, userId: user.id, at: returnedAt }, [
-        {
-          kind: "REFUND",
-          method: current.paymentMethod,
-          amountFils: totalFils === 0 ? 0 : -Math.abs(totalFils),
-          orderId: order.id,
-          returnId: ret.id,
-          reason,
-        },
-      ]);
+      await writeLedger(
+        tx,
+        { shiftId: shift?.id ?? null, userId: user.id, at: returnedAt },
+        paymentLedgerRows(refund, -1, { kind: "REFUND", orderId: order.id, returnId: ret.id, reason })
+      );
 
       const updated = await tx.order.update({
         where: { id: order.id },
@@ -1387,6 +1434,9 @@ async function processReturn(input: unknown) {
             orderNumber: current.orderNumber,
             tokenNumber: current.tokenNumber,
             paymentMethod: current.paymentMethod,
+            ...(split
+              ? { refundCash: fromFils(refund.cashFils).toFixed(2), refundCard: fromFils(refund.cardFils).toFixed(2) }
+              : {}),
             customerName: current.customerName,
             billTotal: decimalToString(current.grandTotal),
             billMadeBy: order.createdBy?.name ?? null,
@@ -1439,6 +1489,7 @@ async function processReturn(input: unknown) {
         fullReturn,
         returnedMap,
         discountFils,
+        refund: split ? refund : null,
       };
     });
   } catch (e) {
@@ -1461,6 +1512,12 @@ async function processReturn(input: unknown) {
       extraChargeLabel: result.extraChargeLabel,
       discountGross: fromFils(-result.discountFils).toFixed(2),
       fullReturn: result.fullReturn,
+      ...(result.refund
+        ? {
+            refundCash: fromFils(result.refund.cashFils).toFixed(2),
+            refundCard: fromFils(result.refund.cardFils).toFixed(2),
+          }
+        : {}),
       lines: result.lines,
     },
     print: { customer: false, kot: false, returnReceipt: false },
@@ -1479,6 +1536,7 @@ export async function getOrderAction(id: string) {
         tokenNumber: true,
         status: true,
         paymentMethod: true,
+        cashPaid: true,
         customerName: true,
         customerPhone: true,
         kitchenNotes: true,
@@ -1573,6 +1631,7 @@ export async function listOrdersAction(opts: {
       tokenNumber: true,
       status: true,
       paymentMethod: true,
+      cashPaid: true,
       customerName: true,
       customerPhone: true,
       packagingGross: true,
@@ -1593,6 +1652,7 @@ export async function listOrdersAction(opts: {
     tokenNumber: o.tokenNumber,
     status: o.status,
     paymentMethod: o.paymentMethod,
+    cashPaid: o.cashPaid == null ? null : decimalToString(o.cashPaid),
     customerName: o.customerName,
     customerPhone: o.customerPhone,
     packagingGross: decimalToString(o.packagingGross),

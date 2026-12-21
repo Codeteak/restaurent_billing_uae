@@ -45,6 +45,7 @@ import {
   prefetchOrderDetail,
   setCachedOrderDetail,
 } from "@/lib/orders/detail-cache";
+import { isSplitPayment, paymentLabel, paymentParts } from "@/lib/payments";
 import { useOrdersStore } from "@/store/useOrdersStore";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -56,6 +57,7 @@ function summaryToPartialOrder(row: OrderListDTO): OrderDTO {
     tokenNumber: row.tokenNumber,
     status: row.status,
     paymentMethod: row.paymentMethod,
+    cashPaid: row.cashPaid ?? null,
     customerName: row.customerName,
     customerPhone: row.customerPhone,
     kitchenNotes: null,
@@ -139,6 +141,8 @@ export function OrdersClient() {
   const [drawerQuestion, setDrawerQuestion] = useState<DrawerQuestion | null>(null);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
+  /** Split bill, part return: give back from the cash part or the card part first. */
+  const [refundFirst, setRefundFirst] = useState<"CASH" | "CARD">("CASH");
   const [pending, start] = useTransition();
   const [loadingMore, setLoadingMore] = useState(false);
   const [listLoading, setListLoading] = useState(() => !initialList);
@@ -490,7 +494,7 @@ export function OrdersClient() {
             </div>
             <div className="mt-2 flex justify-between text-xs text-muted-foreground gap-2">
               <span className="truncate">
-                {o.customerName || o.customerPhone || "—"} · {o.paymentMethod}
+                {o.customerName || o.customerPhone || "—"} · {paymentLabel(o)}
               </span>
               <span className="whitespace-nowrap">{formatDubai(new Date(o.createdAt))}</span>
             </div>
@@ -546,7 +550,7 @@ export function OrdersClient() {
                   {o.customerName || "—"}
                   <div className="text-xs text-muted-foreground">{o.customerPhone}</div>
                 </td>
-                <td className="p-3">{o.paymentMethod}</td>
+                <td className="p-3">{paymentLabel(o)}</td>
                 <td className="p-3">{formatCurrency(Number(o.grandTotal))}</td>
                 <td className="p-3">
                   <Badge variant="outline">{o.status}</Badge>
@@ -604,8 +608,17 @@ export function OrdersClient() {
                 </div>
                 <div className="flex justify-between">
                   <span>Payment</span>
-                  <span>{selected.paymentMethod}</span>
+                  <span>{paymentLabel(selected)}</span>
                 </div>
+                {isSplitPayment(selected) && (
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>Paid in cash / by card</span>
+                    <span>
+                      {formatCurrency(paymentParts(selected).cashFils / 100)} /{" "}
+                      {formatCurrency(paymentParts(selected).cardFils / 100)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>Customer</span>
                   <span>{selected.customerName || selected.customerPhone || "—"}</span>
@@ -749,6 +762,7 @@ export function OrdersClient() {
                       customerPhone: selected.customerPhone,
                       kitchenNotes: selected.kitchenNotes,
                       paymentMethod: selected.paymentMethod,
+                      cashPaid: selected.cashPaid == null ? null : Number(selected.cashPaid),
                       packagingChargeAed: Number(selected.packagingGross) || 0,
                       extraChargeAed: Number(selected.extraChargeGross) || 0,
                       extraChargeLabel: selected.extraChargeLabel,
@@ -927,6 +941,29 @@ export function OrdersClient() {
                 </div>
               );
             })}
+            {selected && isSplitPayment(selected) && (
+              <div className="space-y-2">
+                <div className="text-sm font-medium">This bill was paid in cash and card. Give money back in</div>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Give money back in">
+                  {(["CASH", "CARD"] as const).map((m) => (
+                    <Button
+                      key={m}
+                      type="button"
+                      variant={refundFirst === m ? "default" : "outline"}
+                      aria-pressed={refundFirst === m}
+                      className="h-11"
+                      onClick={() => setRefundFirst(m)}
+                    >
+                      {m === "CASH" ? "Cash first" : "Card first"}
+                    </Button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  If that part is not enough, the rest is given back the other way. Returning the whole
+                  bill gives back both parts.
+                </p>
+              </div>
+            )}
             <div className="space-y-2">
               <label className="text-sm font-medium" htmlFor="return-reason">
                 Return Reason (Optional)
@@ -986,6 +1023,7 @@ export function OrdersClient() {
                       orderId: selected.id,
                       returnReason: reason.trim() || "",
                       items,
+                      refundFirst,
                     });
                   } catch {
                     toast.error("Connection problem — return not confirmed. Reopen the order to check before retrying.");
@@ -995,7 +1033,19 @@ export function OrdersClient() {
                     toast.error(res.error);
                     return;
                   }
+                  const { refundCash, refundCard } = res.returnTotals;
                   toast.success("Return processed", {
+                    ...(refundCash != null
+                      ? {
+                          description: `Give back: ${[
+                            Number(refundCash) > 0 && `cash ${formatCurrency(Number(refundCash))}`,
+                            Number(refundCard) > 0 && `card ${formatCurrency(Number(refundCard))}`,
+                          ]
+                            .filter(Boolean)
+                            .join(" and ")}`,
+                          duration: 12_000,
+                        }
+                      : {}),
                     action: settings
                       ? {
                           label: "Print Return Receipt",

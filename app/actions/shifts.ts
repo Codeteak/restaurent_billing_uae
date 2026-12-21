@@ -83,6 +83,8 @@ async function loadReport(db: Db, shiftId: string, { live = false } = {}): Promi
         amount: true,
         reason: true,
         createdAt: true,
+        orderId: true,
+        returnId: true,
         createdBy: { select: { name: true } },
       },
     }),

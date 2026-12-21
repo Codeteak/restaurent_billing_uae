@@ -87,6 +87,7 @@ type RollupRow = {
 type ModeVatRow = {
   card_vat_fils: number | bigint;
   cash_vat_fils: number | bigint;
+  split_orders: number | bigint;
 };
 
 type SkuAggRow = {
@@ -155,12 +156,21 @@ export async function getSalesSummaryAction(input: {
     // Rollup has no per-mode VAT; same filter as the rollup's order pass (sale date, non-void)
     prisma.$queryRaw<ModeVatRow[]>`
       SELECT
-        COALESCE(SUM(ROUND(o."totalTax" * 100)) FILTER (WHERE o."paymentMethod" = 'CARD'), 0)::bigint AS card_vat_fils,
-        COALESCE(SUM(ROUND(o."totalTax" * 100)) FILTER (WHERE o."paymentMethod" = 'CASH'), 0)::bigint AS cash_vat_fils
-      FROM "Order" o
-      WHERE o."createdAt" >= ${start}
-        AND o."createdAt" <= ${end}
-        AND o.status <> 'VOID'
+        COALESCE(SUM(v.vat - v.cash_vat), 0)::bigint AS card_vat_fils,
+        COALESCE(SUM(v.cash_vat), 0)::bigint AS cash_vat_fils,
+        COUNT(*) FILTER (WHERE v.split)::int AS split_orders
+      FROM (
+        SELECT ROUND(o."totalTax" * 100) AS vat,
+               -- split bill: VAT shared in proportion to the cash part
+               CASE WHEN o."paymentMethod" = 'CASH' THEN ROUND(o."totalTax" * 100)
+                    WHEN o."cashPaid" IS NOT NULL THEN ROUND(o."totalTax" * 100 * o."cashPaid" / o."grandTotal")
+                    ELSE 0 END AS cash_vat,
+               o."cashPaid" IS NOT NULL AS split
+        FROM "Order" o
+        WHERE o."createdAt" >= ${start}
+          AND o."createdAt" <= ${end}
+          AND o.status <> 'VOID'
+      ) v
     `,
   ]);
 
@@ -218,6 +228,8 @@ export async function getSalesSummaryAction(input: {
       /** Same as grossSales (kept for older clients). */
       salesBeforeDiscount: filsToAedString(grossSales),
     },
+    /** Bills paid part cash, part card: in both the Card and the Cash count, once in the total. */
+    splitCount: num(modeVat[0]?.split_orders),
     payments: {
       card: {
         count: cardCount,
@@ -318,11 +330,11 @@ async function rebuildDailySummary(
       SELECT to_char(((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dubai') - interval '5 hours', 'YYYYMMDD') AS date_key,
              COUNT(*) FILTER (WHERE o.status <> 'VOID')::int AS total_orders,
              COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CARD')::int AS card_orders,
-             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND o."paymentMethod" = 'CASH')::int AS cash_orders,
+             COUNT(*) FILTER (WHERE o.status <> 'VOID' AND (o."paymentMethod" = 'CASH' OR o."cashPaid" IS NOT NULL))::int AS cash_orders,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS gross_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."totalTax" * 100) ELSE 0 END), 0)::bigint AS vat_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS card_fils,
-             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE 0 END), 0)::bigint AS cash_fils,
+             COALESCE(SUM(CASE WHEN o.status <> 'VOID' AND o."paymentMethod" = 'CARD' THEN ROUND((o."grandTotal" - COALESCE(o."cashPaid", 0)) * 100) ELSE 0 END), 0)::bigint AS card_fils,
+             COALESCE(SUM(CASE WHEN o.status = 'VOID' THEN 0 WHEN o."paymentMethod" = 'CASH' THEN ROUND(o."grandTotal" * 100) ELSE ROUND(COALESCE(o."cashPaid", 0) * 100) END), 0)::bigint AS cash_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingGross" * 100) ELSE 0 END), 0)::bigint AS pack_g_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."packagingTax" * 100) ELSE 0 END), 0)::bigint AS pack_v_fils,
              COALESCE(SUM(CASE WHEN o.status <> 'VOID' THEN ROUND(o."extraChargeGross" * 100) ELSE 0 END), 0)::bigint AS extra_g_fils,

@@ -1,4 +1,5 @@
 import { Prisma, type PaymentMethod, type ShiftEntryKind } from "@prisma/client";
+import { paymentParts, type PaidBy, type PaymentParts } from "@/lib/payments";
 import { toFils } from "@/lib/tax/vat";
 import { dubaiDateKey } from "@/lib/timezone";
 
@@ -124,31 +125,30 @@ export async function writeLedger(
   if (data.length) await tx.shiftEntry.createMany({ data });
 }
 
+/** One row per payment part that moved: a bill paid part cash, part card gives two rows. */
+export function paymentLedgerRows(parts: PaymentParts, sign: 1 | -1, row: Omit<LedgerRow, "method" | "amountFils">): LedgerRow[] {
+  return (
+    [
+      ["CASH", parts.cashFils],
+      ["CARD", parts.cardFils],
+    ] as const
+  )
+    .filter(([, fils]) => fils !== 0)
+    .map(([method, fils]) => ({ ...row, method, amountFils: sign * fils }));
+}
+
 /**
- * Ledger rows for an edit: take the old bill out, put the new one in. Same payment
- * method → one row with the difference; method changed (cash → card) → two rows.
+ * Ledger rows for an edit: the difference in the cash part and in the card part
+ * (money going out first). Same total, cash → card = two rows; no money change = none.
  */
-export function editLedgerRows(input: {
-  orderId: string;
-  prevMethod: PaymentMethod;
-  prevTotalFils: number;
-  nextMethod: PaymentMethod;
-  nextTotalFils: number;
-}): LedgerRow[] {
-  if (input.prevMethod === input.nextMethod) {
-    return [
-      {
-        kind: "EDIT",
-        method: input.nextMethod,
-        amountFils: input.nextTotalFils - input.prevTotalFils,
-        orderId: input.orderId,
-      },
-    ];
-  }
-  return [
-    { kind: "EDIT", method: input.prevMethod, amountFils: -input.prevTotalFils, orderId: input.orderId },
-    { kind: "EDIT", method: input.nextMethod, amountFils: input.nextTotalFils, orderId: input.orderId },
-  ];
+export function editLedgerRows(input: { orderId: string; prev: PaidBy; next: PaidBy }): LedgerRow[] {
+  const prev = paymentParts(input.prev);
+  const next = paymentParts(input.next);
+  return paymentLedgerRows(
+    { cashFils: next.cashFils - prev.cashFils, cardFils: next.cardFils - prev.cardFils },
+    1,
+    { kind: "EDIT", orderId: input.orderId }
+  ).sort((a, b) => a.amountFils - b.amountFils);
 }
 
 /** After midnight with no bill for this long, the till reminds staff to close. */
@@ -223,6 +223,8 @@ export function buildShiftReport(input: {
     reason: string | null;
     createdAt: Date;
     by: string;
+    orderId?: string | null;
+    returnId?: string | null;
   }>;
   orders: Array<{
     status: string;
@@ -239,6 +241,15 @@ export function buildShiftReport(input: {
   const card = split();
   const counts = { sales: 0, edits: 0, voids: 0, refunds: 0 };
   const movements: ShiftReportData["movements"] = [];
+  // A split bill writes a cash and a card row for the same event: count it once
+  const seen = new Set<string>();
+  const first = (kind: string, id: string | null | undefined) => {
+    if (!id) return 1;
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) return 0;
+    seen.add(key);
+    return 1;
+  };
 
   for (const e of input.entries) {
     const f = F(e.amount);
@@ -246,18 +257,18 @@ export function buildShiftReport(input: {
     switch (e.kind) {
       case "SALE":
         bucket.sales += f;
-        counts.sales++;
+        counts.sales += first("SALE", e.orderId);
         break;
       case "EDIT":
         bucket.edits += f;
         break;
       case "VOID":
         bucket.voids += f;
-        counts.voids++;
+        counts.voids += first("VOID", e.orderId);
         break;
       case "REFUND":
         bucket.refunds += f;
-        counts.refunds++;
+        counts.refunds += first("REFUND", e.returnId);
         break;
       case "CASH_IN":
         cash.cashIn += f;

@@ -38,7 +38,13 @@ const aed = (n: number) => `AED ${money(n)}`;
 const less = (n: number) => (Math.round(n * 100) === 0 ? "AED 0.00" : `- AED ${money(n)}`);
 const time = (iso: string | null | undefined, p = "h:mm a") => (iso ? formatDubai(new Date(iso), p) : "-");
 const dayTime = (iso: string | null | undefined) => time(iso, "dd MMM, h:mm a");
-const payName = (m: string) => (m === "CASH" ? "Cash" : m === "CARD" ? "Card" : pdfText(m));
+const payName = (m: string) =>
+  m === "CASH" ? "Cash" : m === "CARD" ? "Card" : m === "SPLIT" ? "Cash + Card" : pdfText(m);
+/** Payment cell; a bill paid both ways shows the two amounts. */
+const payCell = (x: { method: string; cash: number; card: number }): string | Line[] =>
+  x.method === "SPLIT"
+    ? [{ text: "Cash" }, { text: money(x.cash), small: true }, { text: "Card" }, { text: money(x.card), small: true }]
+    : payName(x.method);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function differenceText(v: number | null): { text: string; color: string } {
@@ -297,14 +303,17 @@ function draw(doc: Doc, r: FullReport) {
       ]),
       [
         [{ text: "Total", bold: true }],
-        [{ text: String(r.payments.cash.bills + r.payments.card.bills), bold: true }],
+        [{ text: String(sl.bills), bold: true }],
         [{ text: money(r.payments.cash.billed + r.payments.card.billed), bold: true }],
-        [{ text: refundCell(r.payments.cash.refunds + r.payments.card.refunds, r.payments.cash.refundsCount + r.payments.card.refundsCount), bold: true }],
+        [{ text: refundCell(r.payments.cash.refunds + r.payments.card.refunds, sl.returnsCount), bold: true }],
         [{ text: money(r.payments.cash.net + r.payments.card.net), bold: true }],
       ],
     ],
     ""
   );
+  if (sl.splitBills) {
+    w.explain(`${plural(sl.splitBills, "bill")} paid part in cash and part by card: counted in both rows, but only once in the total.`);
+  }
 
   // Ranges: one row per business day
   if (r.kind === "RANGE") {
@@ -393,7 +402,7 @@ function draw(doc: Doc, r: FullReport) {
       ],
       time(b.at),
       b.by,
-      payName(b.method),
+      payCell(b),
       [
         ...b.items.flatMap((it): Line[] => [
           { text: `${it.qty} x ${it.name}`, amount: money(it.amount) },
@@ -428,7 +437,7 @@ function draw(doc: Doc, r: FullReport) {
       [{ text: v.number }, ...(v.earlier ? [{ text: `Earlier bill (${v.earlier})`, small: true, color: C.amber }] : [])],
       [{ text: time(v.madeAt) }, { text: v.madeBy, small: true }],
       v.voidedAt ? [{ text: dayTime(v.voidedAt) }, { text: v.voidedBy ?? "", small: true }] : "-",
-      payName(v.method),
+      payCell(v),
       money(v.total),
       v.reason,
     ]),
@@ -453,8 +462,8 @@ function draw(doc: Doc, r: FullReport) {
       [{ text: e.number }, ...(e.earlier ? [{ text: `Earlier bill (${e.earlier})`, small: true, color: C.amber }] : [])],
       dayTime(e.at),
       e.by,
-      `${money(e.before)} ${payName(e.methodBefore)}`,
-      `${money(e.after)} ${payName(e.methodAfter)}`,
+      e.splitBefore ? [{ text: money(e.before) }, { text: e.splitBefore, small: true }] : `${money(e.before)} ${payName(e.methodBefore)}`,
+      e.splitAfter ? [{ text: money(e.after) }, { text: e.splitAfter, small: true }] : `${money(e.after)} ${payName(e.methodAfter)}`,
       `${e.after - e.before > 0 ? "+" : ""}${money(e.after - e.before)}`,
     ]),
     "No bills were changed."
@@ -477,7 +486,7 @@ function draw(doc: Doc, r: FullReport) {
       dayTime(x.at),
       x.by,
       x.items.map((i) => ({ text: `${i.qty} x ${i.name}`, amount: money(i.amount) })),
-      payName(x.method),
+      payCell(x),
       [{ text: money(x.amount), bold: true }],
       x.reason,
     ]),

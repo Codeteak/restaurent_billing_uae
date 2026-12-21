@@ -1,6 +1,7 @@
 import { formatInTimeZone } from "date-fns-tz";
 import { APP_TZ } from "@/lib/timezone";
 import { formatModifier } from "@/lib/modifiers";
+import { splitText } from "@/lib/payments";
 
 /** Log types shown on the Activity page. */
 export const ACTIVITY_ACTIONS = [
@@ -85,6 +86,12 @@ export function aed(v: unknown): string {
 }
 
 const payLabel = (v: unknown) => (v === "CARD" ? "Card" : v === "CASH" ? "Cash" : str(v) ?? "—");
+/** "Card", "Cash" or "Cash 20.00 + Card 40.00" for a bill paid both ways. */
+const paidBy = (j: Record<string, unknown>, lower = false) => {
+  const text = j.cashPaid != null ? splitText({ paymentMethod: "CARD", cashPaid: String(j.cashPaid), grandTotal: String(j.grandTotal ?? 0) }) : null;
+  const label = text ?? payLabel(j.paymentMethod);
+  return lower && !text ? label.toLowerCase() : label;
+};
 const roleLabel = (r: string | null) => (r === "ADMIN" ? "Admin" : r === "CASHIER" ? "Cashier" : "");
 
 export function shopTime(d: Date): string {
@@ -166,8 +173,8 @@ export function describeEditChanges(before: Obj, after: Obj): string[] {
     }
   }
 
-  if (before.paymentMethod && after.paymentMethod && before.paymentMethod !== after.paymentMethod) {
-    out.push(`Payment: ${payLabel(before.paymentMethod)} → ${payLabel(after.paymentMethod)}`);
+  if (before.paymentMethod && after.paymentMethod && paidBy(before) !== paidBy(after)) {
+    out.push(`Payment: ${paidBy(before)} → ${paidBy(after)}`);
   }
   if ("customerName" in after && (str(before.customerName) ?? "") !== (str(after.customerName) ?? "")) {
     out.push(`Customer name: ${str(before.customerName) ?? "(empty)"} → ${str(after.customerName) ?? "(empty)"}`);
@@ -308,7 +315,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
         if ((num(before[key]) ?? 0) > 0) details.push(`${label}: ${aed(before[key])}`);
       }
       if (discountText(before.discount)) details.push(`Discount on this bill: ${discountText(before.discount)}`);
-      if (before.paymentMethod) details.push(`Was paid by ${payLabel(before.paymentMethod).toLowerCase()}`);
+      if (before.paymentMethod) details.push(`Was paid by ${paidBy(before, true)}`);
       if (after.drawerUnchanged === true) details.push("Earlier bill: the open session's cash and card totals were not changed");
       const made = madeLine(before);
       if (made) details.push(made);
@@ -338,7 +345,13 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
             `${aed(after.discountShare)} of it was on these items, so the refund is that much lower`
         );
       }
-      if (after.paymentMethod) details.push(`Refund paid back by ${payLabel(after.paymentMethod).toLowerCase()}`);
+      if (after.refundCash != null) {
+        const back = [
+          (num(after.refundCash) ?? 0) > 0 && `${aed(after.refundCash)} in cash`,
+          (num(after.refundCard) ?? 0) > 0 && `${aed(after.refundCard)} to the card`,
+        ].filter(Boolean);
+        if (back.length) details.push(`Refund paid back: ${back.join(" and ")}`);
+      } else if (after.paymentMethod) details.push(`Refund paid back by ${payLabel(after.paymentMethod).toLowerCase()}`);
       if (after.fullReturn === true) details.push("The whole bill is now returned");
       else if (after.billTotal != null) details.push(`Bill total was ${aed(after.billTotal)}; the rest stays sold`);
       const made = madeLine(after);
@@ -408,7 +421,7 @@ export function describeAuditRow(row: AuditRowInput): ActivityEntry {
       if (was && now) details.push(`Before: ${was}`);
       const items = itemList(after.items);
       if (items) details.push(`Items: ${items}`);
-      if (after.paymentMethod) details.push(`Paid by ${payLabel(after.paymentMethod).toLowerCase()}`);
+      if (after.paymentMethod) details.push(`Paid by ${paidBy(after, true)}`);
       if (str(after.customerName)) details.push(`Customer: ${str(after.customerName)}`);
       const title = !now ? "Discount removed" : was ? "Discount changed" : "Discount given";
       const summary = !now

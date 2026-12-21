@@ -33,6 +33,9 @@ export interface PrintJob {
     /** Discount share on the returned items (≤ 0); the refund is already after it. */
     discountGross?: string;
     fullReturn?: boolean;
+    /** Split bill only: how much of the refund is cash and how much goes back to the card. */
+    refundCash?: string;
+    refundCard?: string;
     /** Return row id → printed as the credit note number. */
     returnId?: string;
     returnedAt?: string;

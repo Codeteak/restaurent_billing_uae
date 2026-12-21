@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { isSplitPayment, paymentParts, splitText, type PaymentParts } from "@/lib/payments";
 import { toFils } from "@/lib/tax/vat";
 import { dubaiDateKey, formatBusinessDate, formatDubai, parseDubaiDateInput } from "@/lib/timezone";
 import type { ShiftReportData } from "@/lib/shift/ledger";
@@ -28,12 +29,18 @@ export type ReportScope =
 /** Longest range the PDF covers (a month); longer ranges are refused. */
 export const MAX_PDF_DAYS = 31;
 
+/** SPLIT = part cash, part card. */
+export type ReportPay = "CASH" | "CARD" | "SPLIT";
+
 export type FullReportBill = {
   number: string;
   token: number;
   at: string;
   by: string;
-  method: "CASH" | "CARD";
+  method: ReportPay;
+  /** AED paid each way (a split bill has both). */
+  cash: number;
+  card: number;
   status: string;
   customer: string | null;
   items: Array<{ name: string; qty: number; addons: string; amount: number }>;
@@ -77,6 +84,8 @@ export type FullReport = {
     voidCount: number;
     voidTotal: number;
     editedBills: number;
+    /** Bills paid part cash, part card (in both payment rows, once in the total). */
+    splitBills: number;
     averageBill: number;
   };
   payments: Record<"cash" | "card", { bills: number; billed: number; refunds: number; refundsCount: number; net: number }>;
@@ -91,9 +100,9 @@ export type FullReport = {
   };
   bills: FullReportBill[];
   /** earlier = business day of a bill made before this period (changed / cancelled during it). */
-  voids: Array<{ number: string; madeAt: string; madeBy: string; voidedAt: string | null; voidedBy: string | null; method: string; total: number; reason: string; earlier: string | null }>;
-  edits: Array<{ number: string; at: string; by: string; before: number; after: number; methodBefore: string; methodAfter: string; earlier: string | null }>;
-  returns: Array<{ number: string; at: string; by: string; reason: string; method: string; items: Array<{ name: string; qty: number; amount: number }>; amount: number }>;
+  voids: Array<{ number: string; madeAt: string; madeBy: string; voidedAt: string | null; voidedBy: string | null; method: string; cash: number; card: number; total: number; reason: string; earlier: string | null }>;
+  edits: Array<{ number: string; at: string; by: string; before: number; after: number; methodBefore: string; methodAfter: string; splitBefore: string | null; splitAfter: string | null; earlier: string | null }>;
+  returns: Array<{ number: string; at: string; by: string; reason: string; method: string; cash: number; card: number; items: Array<{ name: string; qty: number; amount: number }>; amount: number }>;
   cashMoves: Array<{ at: string; type: "IN" | "OUT"; amount: number; reason: string; by: string }>;
   products: Array<{ name: string; category: string; qty: number; amount: number }>;
   addons: Array<{ name: string; qty: number; amount: number }>;
@@ -206,7 +215,7 @@ export async function loadFullReport(
     returns.length
       ? db.shiftEntry.findMany({
           where: { kind: "REFUND", returnId: { in: returns.map((r) => r.id) } },
-          select: { returnId: true, method: true },
+          select: { returnId: true, method: true, amount: true },
         })
       : Promise.resolve([]),
   ]);
@@ -216,7 +225,7 @@ export async function loadFullReport(
   const others = otherIds.length
     ? await db.order.findMany({
         where: { id: { in: otherIds } },
-        select: { id: true, orderNumber: true, createdAt: true, paymentMethod: true, grandTotal: true, status: true, createdBy: { select: { name: true } } },
+        select: { id: true, orderNumber: true, createdAt: true, paymentMethod: true, cashPaid: true, grandTotal: true, status: true, createdBy: { select: { name: true } } },
       })
     : [];
   const otherById = new Map(others.map((o) => [o.id, o]));
@@ -227,7 +236,32 @@ export async function loadFullReport(
     const k = dubaiDateKey(o.createdAt);
     return formatDubai(parseDubaiDateInput(`${k.slice(0, 4)}-${k.slice(4, 6)}-${k.slice(6, 8)}`), "dd MMM");
   };
-  const refundMethod = new Map(refundEntries.map((e) => [e.returnId!, e.method]));
+  const refundParts = new Map<string, PaymentParts>();
+  for (const e of refundEntries) {
+    const p = refundParts.get(e.returnId!) ?? { cashFils: 0, cardFils: 0 };
+    p[e.method === "CASH" ? "cashFils" : "cardFils"] += Math.abs(F(e.amount));
+    refundParts.set(e.returnId!, p);
+  }
+  const partsOfReturn = (r: (typeof returns)[number]): PaymentParts =>
+    refundParts.get(r.id) ??
+    paymentParts({ paymentMethod: r.order.paymentMethod, grandTotal: Math.abs(Number(r.grandTotal)) });
+  const payOf = (p: PaymentParts): { method: ReportPay; cash: number; card: number } => ({
+    method: p.cashFils && p.cardFils ? "SPLIT" : p.cashFils ? "CASH" : "CARD",
+    cash: A(p.cashFils),
+    card: A(p.cardFils),
+  });
+  // A bill of 0.00 has no money parts: keep the payment type that was chosen
+  const payOfBill = (o: { paymentMethod: "CASH" | "CARD"; cashPaid: Dec | null; grandTotal: Dec }) => ({
+    ...payOf(paymentParts(o)),
+    method: (isSplitPayment(o) ? "SPLIT" : o.paymentMethod) as ReportPay,
+  });
+  const auditPay = (j: Record<string, unknown>) => ({
+    method: j.cashPaid != null ? "SPLIT" : String(j.paymentMethod ?? ""),
+    split:
+      j.cashPaid != null
+        ? splitText({ paymentMethod: "CARD", cashPaid: String(j.cashPaid), grandTotal: String(j.grandTotal ?? 0) })
+        : null,
+  });
 
   // ─── Bills ────────────────────────────────────────────────────────────────
   const live = orders.filter((o) => o.status !== "VOID");
@@ -248,7 +282,7 @@ export async function loadFullReport(
       token: o.tokenNumber,
       at: o.createdAt.toISOString(),
       by: o.createdBy.name,
-      method: o.paymentMethod,
+      ...payOfBill(o),
       status: o.status,
       customer: [o.customerName, o.customerPhone].filter(Boolean).join(" · ") || null,
       items,
@@ -284,8 +318,10 @@ export async function loadFullReport(
         by: a.actor?.name ?? "",
         before: Number(before.grandTotal ?? 0),
         after: Number(after.grandTotal ?? 0),
-        methodBefore: String(before.paymentMethod ?? ""),
-        methodAfter: String(after.paymentMethod ?? ""),
+        methodBefore: auditPay(before).method,
+        methodAfter: auditPay(after).method,
+        splitBefore: auditPay(before).split,
+        splitAfter: auditPay(after).split,
         earlier: earlierLabel(a.entityId!),
       });
     }
@@ -299,7 +335,7 @@ export async function loadFullReport(
       madeBy: o.createdBy.name,
       voidedAt: v?.at.toISOString() ?? null,
       voidedBy: v?.by ?? null,
-      method: o.paymentMethod,
+      ...payOfBill(o),
       total: A(F(o.grandTotal)),
       reason: v?.reason || "No reason recorded",
       earlier: null,
@@ -314,7 +350,7 @@ export async function loadFullReport(
       madeBy: o.createdBy.name,
       voidedAt: v.at.toISOString(),
       voidedBy: v.by,
-      method: o.paymentMethod,
+      ...payOfBill(o),
       total: A(F(o.grandTotal)),
       reason: v.reason || "No reason recorded",
       earlier: earlierLabel(id),
@@ -328,7 +364,7 @@ export async function loadFullReport(
     at: r.createdAt.toISOString(),
     by: r.createdBy.name,
     reason: r.returnReason,
-    method: refundMethod.get(r.id) ?? r.order.paymentMethod,
+    ...payOf(partsOfReturn(r)),
     items: r.items.map((i) => ({ name: i.name, qty: i.qty, amount: A(Math.abs(F(i.lineTotal))) })),
     amount: A(Math.abs(F(r.grandTotal))),
   }));
@@ -343,10 +379,12 @@ export async function loadFullReport(
   const vatF = sumF(live, "totalTax") - returnsVatF;
   const netF = billedF - returnsF;
   const pay = (m: "CASH" | "CARD") => {
-    const b = live.filter((o) => o.paymentMethod === m);
-    const rr = returnRows.filter((r) => r.method === m);
-    const billed = b.reduce((s, o) => s + F(o.grandTotal), 0);
-    const refunds = rr.reduce((s, r) => s + toFils(r.amount), 0);
+    // A split bill counts in both rows, each with its own part
+    const key = m === "CASH" ? "cashFils" : "cardFils";
+    const b = live.filter((o) => o.paymentMethod === m || isSplitPayment(o));
+    const rr = returnRows.filter((r) => r.method === m || r.method === "SPLIT");
+    const billed = b.reduce((s, o) => s + paymentParts(o)[key], 0);
+    const refunds = rr.reduce((s, r) => s + toFils(m === "CASH" ? r.cash : r.card), 0);
     return { bills: b.length, billed: A(billed), refunds: A(refunds), refundsCount: rr.length, net: A(billed - refunds) };
   };
 
@@ -435,15 +473,17 @@ export async function loadFullReport(
       d.bills++;
       d.discounts += F(o.discountGross);
       d.gross += total + F(o.discountGross);
-      if (o.paymentMethod === "CASH") d.cash += total;
-      else d.card += total;
+      const paid = paymentParts(o);
+      d.cash += paid.cashFils;
+      d.card += paid.cardFils;
     }
     for (const r of liveReturns) {
       const d = day(dubaiDateKey(r.createdAt));
       const amt = Math.abs(F(r.grandTotal));
       d.returns += amt;
-      if ((refundMethod.get(r.id) ?? r.order.paymentMethod) === "CASH") d.cash -= amt;
-      else d.card -= amt;
+      const back = partsOfReturn(r);
+      d.cash -= back.cashFils;
+      d.card -= back.cardFils;
     }
   }
   const days = [...dayMap.entries()]
@@ -490,6 +530,7 @@ export async function loadFullReport(
       voidCount: voided.length,
       voidTotal: A(voided.reduce((s, o) => s + F(o.grandTotal), 0)),
       editedBills: new Set(edits.filter((e) => !e.earlier).map((e) => e.number)).size,
+      splitBills: live.filter(isSplitPayment).length,
       averageBill: live.length ? A(Math.round(netF / live.length)) : 0,
     },
     payments: { cash: pay("CASH"), card: pay("CARD") },

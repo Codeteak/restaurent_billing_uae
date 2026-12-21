@@ -172,6 +172,11 @@ model Order {
   tokenNumber            Int
   status                 OrderStatus   @default(COMPLETED)
   paymentMethod          PaymentMethod @default(CARD)
+  /**
+   * Bill paid part cash, part card: the cash part (AED). null = one payment type.
+   * Split bills keep paymentMethod CARD; card part = grandTotal - cashPaid (lib/payments.ts).
+   */
+  cashPaid               Decimal?      @db.Decimal(12, 2)
   customerName           String?
   customerPhone          String?
   kitchenNotes           String?

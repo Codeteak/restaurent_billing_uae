@@ -1,4 +1,5 @@
 import type { PaymentMethod, Prisma } from "@prisma/client";
+import { paymentParts } from "@/lib/payments";
 import { toFils } from "@/lib/tax/vat";
 
 export type DailySummaryDelta = {
@@ -28,6 +29,8 @@ export function aedToFils(aed: number | string | { toString(): string }): number
 
 export function orderCreateDelta(input: {
   paymentMethod: PaymentMethod;
+  /** Cash part of a split bill (counted as one card and one cash payment, still one bill). */
+  cashPaid?: number | null;
   grandTotal: number | string;
   totalTax: number | string;
   packagingGross?: number | string;
@@ -39,16 +42,18 @@ export function orderCreateDelta(input: {
   const gross = aedToFils(input.grandTotal);
   const discount = Math.abs(aedToFils(input.discountGross ?? 0));
   const vat = aedToFils(input.totalTax);
+  const paid = paymentParts(input);
+  const split = input.cashPaid != null;
   const card = input.paymentMethod === "CARD";
   return {
     totalOrders: 1,
-    cardOrders: card ? 1 : 0,
-    cashOrders: card ? 0 : 1,
+    cardOrders: card || split ? 1 : 0,
+    cashOrders: !card || split ? 1 : 0,
     grossSalesFils: gross,
     netSalesFils: gross,
     totalVatFils: vat,
-    cardSalesFils: card ? gross : 0,
-    cashSalesFils: card ? 0 : gross,
+    cardSalesFils: paid.cardFils,
+    cashSalesFils: paid.cashFils,
     packagingGrossFils: aedToFils(input.packagingGross ?? 0),
     packagingVatFils: aedToFils(input.packagingTax ?? 0),
     extraGrossFils: aedToFils(input.extraChargeGross ?? 0),
@@ -61,6 +66,8 @@ export function orderCreateDelta(input: {
 /** Apply when voiding a non-void completed/edited order (reverse create). */
 export function orderVoidDelta(input: {
   paymentMethod: PaymentMethod;
+  /** Cash part of a split bill (counted as one card and one cash payment, still one bill). */
+  cashPaid?: number | null;
   grandTotal: number | string;
   totalTax: number | string;
   packagingGross?: number | string;
@@ -94,6 +101,8 @@ export function orderEditDelta(input: {
   prevGrandTotal: number | string;
   prevTotalTax: number | string;
   prevPaymentMethod: PaymentMethod;
+  cashPaid?: number | null;
+  prevCashPaid?: number | null;
   prevPackagingGross?: number | string;
   prevPackagingTax?: number | string;
   prevExtraGross?: number | string;
@@ -109,6 +118,7 @@ export function orderEditDelta(input: {
 }): DailySummaryDelta {
   const prev = orderVoidDelta({
     paymentMethod: input.prevPaymentMethod,
+    cashPaid: input.prevCashPaid,
     grandTotal: input.prevGrandTotal,
     totalTax: input.prevTotalTax,
     packagingGross: input.prevPackagingGross,
@@ -119,6 +129,7 @@ export function orderEditDelta(input: {
   });
   const next = orderCreateDelta({
     paymentMethod: input.paymentMethod,
+    cashPaid: input.cashPaid,
     grandTotal: input.nextGrandTotal,
     totalTax: input.nextTotalTax,
     packagingGross: input.nextPackagingGross,

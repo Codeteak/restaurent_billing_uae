@@ -110,9 +110,11 @@ export function PosTerminal() {
         : !shift.isToday
           ? "Close the earlier day's session first"
           : null;
-  const canCheckout = store.canCheckout() && !sessionBlock;
+  // Only once there is something to pay: an empty bill just says "add items"
+  const splitError = store.lines.length > 0 ? totals.splitError : null;
+  const canCheckout = store.canCheckout() && !sessionBlock && !splitError;
   const extraLabel = store.extraChargeLabel.trim() || "Extra charge";
-  const checkoutBlockReason = store.getCheckoutBlockReason() ?? sessionBlock;
+  const checkoutBlockReason = store.getCheckoutBlockReason() ?? sessionBlock ?? splitError;
   const checkoutHint = store.getCheckoutHint();
   const customerLive = validateCustomerCheckout({
     name: store.customerName,
@@ -247,10 +249,14 @@ export function PosTerminal() {
       if (!shift) setStartSessionOpen(true);
       return;
     }
-    const discountError = cart.getTotals(chargeTaxRate).discountError;
+    const { discountError, splitError: badSplit } = cart.getTotals(chargeTaxRate);
     if (discountError) {
       toast.error(discountError);
       setBillDetailsOpen(true);
+      return;
+    }
+    if (badSplit) {
+      toast.error(badSplit);
       return;
     }
     const payload = store.getCreatePayload();
@@ -400,11 +406,12 @@ export function PosTerminal() {
             </span>
           )}
         </h2>
-        <div className="grid grid-cols-2 gap-1 shrink-0">
+        <div className="flex gap-1 shrink-0" role="group" aria-label="Payment">
           <Button
             type="button"
-            variant={store.paymentMethod === "CARD" ? "default" : "outline"}
-            className="min-h-11 h-11 px-3 text-xs"
+            variant={store.paymentMethod === "CARD" && !store.splitPayment ? "default" : "outline"}
+            aria-pressed={store.paymentMethod === "CARD" && !store.splitPayment}
+            className="min-h-11 h-11 px-2.5 text-xs"
             onClick={() => store.setPaymentMethod("CARD")}
           >
             CARD
@@ -412,10 +419,20 @@ export function PosTerminal() {
           <Button
             type="button"
             variant={store.paymentMethod === "CASH" ? "default" : "outline"}
-            className="min-h-11 h-11 px-3 text-xs"
+            aria-pressed={store.paymentMethod === "CASH"}
+            className="min-h-11 h-11 px-2.5 text-xs"
             onClick={() => store.setPaymentMethod("CASH")}
           >
             CASH
+          </Button>
+          <Button
+            type="button"
+            variant={store.splitPayment ? "default" : "outline"}
+            aria-pressed={store.splitPayment}
+            className="min-h-11 h-11 px-2.5 text-xs"
+            onClick={() => store.setSplitPayment()}
+          >
+            CASH + CARD
           </Button>
         </div>
       </div>
@@ -778,6 +795,30 @@ export function PosTerminal() {
           <p className="text-[11px] text-destructive" role="alert">
             {totals.discountError}
           </p>
+        )}
+        {store.splitPayment && (
+          <div className="flex items-end gap-3 rounded-md border bg-background p-2">
+            <label className="flex-1 min-w-0 text-xs font-medium">
+              Paid in cash
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                inputMode="decimal"
+                enterKeyHint="done"
+                className="mt-1 h-11"
+                placeholder="Cash AED"
+                value={store.cashPaidAed ?? ""}
+                onChange={(e) => store.setCashPaidAed(e.target.value === "" ? null : Number(e.target.value))}
+              />
+            </label>
+            <div className="flex-1 min-w-0 text-xs font-medium">
+              Take by card
+              <div className="mt-1 flex h-11 items-center text-lg font-semibold tabular-nums">
+                {totals.splitError ? "—" : formatCurrency(totals.cardPart)}
+              </div>
+            </div>
+          </div>
         )}
         <div className="flex items-center justify-between gap-2">
           <div>

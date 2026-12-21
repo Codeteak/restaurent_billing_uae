@@ -11,6 +11,7 @@ export function toListRow(order: OrderDTO): OrderListDTO {
     tokenNumber: order.tokenNumber,
     status: order.status,
     paymentMethod: order.paymentMethod,
+    cashPaid: order.cashPaid ?? null,
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     packagingGross: order.packagingGross,

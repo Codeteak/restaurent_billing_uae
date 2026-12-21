@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { CartLine, LineModifier, PaymentMethod, PosProduct } from "@/lib/types";
 import { modifierKey, modifiersUnitFils, unitPriceWithModifiers } from "@/lib/modifiers";
+import { splitPaymentError } from "@/lib/payments";
 import { toFils } from "@/lib/tax/vat";
 import {
   applyBillDiscount,
@@ -25,6 +26,9 @@ type PosState = {
   customerPhone: string;
   kitchenNotes: string;
   paymentMethod: PaymentMethod;
+  /** Paid part in cash, part by card; cashPaidAed = the cash part typed so far. */
+  splitPayment: boolean;
+  cashPaidAed: number | null;
   packagingChargeAed: number;
   extraChargeAed: number;
   extraChargeLabel: string;
@@ -48,7 +52,10 @@ type PosState = {
   setCustomerName: (v: string) => void;
   setCustomerPhone: (v: string) => void;
   setKitchenNotes: (v: string) => void;
+  /** One payment type for the whole bill (turns a split off). */
   setPaymentMethod: (v: PaymentMethod) => void;
+  setSplitPayment: () => void;
+  setCashPaidAed: (v: number | null) => void;
   setPackagingChargeAed: (v: number) => void;
   setExtraChargeAed: (v: number) => void;
   setExtraChargeLabel: (v: string) => void;
@@ -59,6 +66,7 @@ type PosState = {
     customerPhone?: string | null;
     kitchenNotes?: string | null;
     paymentMethod: PaymentMethod;
+    cashPaid?: number | null;
     packagingChargeAed?: number;
     extraChargeAed?: number;
     extraChargeLabel?: string | null;
@@ -86,6 +94,9 @@ type PosState = {
     discountTax: number;
     /** Set when an AED discount is more than the items total (server refuses it). */
     discountError: string | null;
+    /** Split payment: card part = total − cash part; error until the cash part is right. */
+    cardPart: number;
+    splitError: string | null;
   };
   getCreatePayload: () =>
     | { ok: true; payload: unknown }
@@ -110,6 +121,8 @@ export const usePosStore = create<PosState>()(
       customerPhone: "",
       kitchenNotes: "",
       paymentMethod: "CARD",
+      splitPayment: false,
+      cashPaidAed: null,
       packagingChargeAed: 0,
       extraChargeAed: 0,
       extraChargeLabel: "",
@@ -209,7 +222,12 @@ export const usePosStore = create<PosState>()(
       setCustomerName: (v) => set({ customerName: v, customerError: null, checkoutKey: null }),
       setCustomerPhone: (v) => set({ customerPhone: v, customerError: null, checkoutKey: null }),
       setKitchenNotes: (v) => set({ kitchenNotes: v, checkoutKey: null }),
-      setPaymentMethod: (v) => set({ paymentMethod: v, checkoutKey: null }),
+      setPaymentMethod: (v) =>
+        set({ paymentMethod: v, splitPayment: false, cashPaidAed: null, checkoutKey: null }),
+      setSplitPayment: () =>
+        set((s) => (s.splitPayment ? {} : { paymentMethod: "CARD", splitPayment: true, cashPaidAed: null, checkoutKey: null })),
+      setCashPaidAed: (v) =>
+        set({ cashPaidAed: v != null && Number.isFinite(v) && v > 0 ? fromFils(toFils(v)) : null, checkoutKey: null }),
       setPackagingChargeAed: (v) => set({ packagingChargeAed: clampCharge(v), checkoutKey: null }),
       setExtraChargeAed: (v) => set({ extraChargeAed: clampCharge(v), checkoutKey: null }),
       setExtraChargeLabel: (v) => set({ extraChargeLabel: v.slice(0, 60), checkoutKey: null }),
@@ -222,6 +240,8 @@ export const usePosStore = create<PosState>()(
           customerPhone: payload.customerPhone || "",
           kitchenNotes: payload.kitchenNotes || "",
           paymentMethod: payload.paymentMethod,
+          splitPayment: payload.cashPaid != null,
+          cashPaidAed: payload.cashPaid ?? null,
           packagingChargeAed: clampCharge(payload.packagingChargeAed ?? 0),
           extraChargeAed: clampCharge(payload.extraChargeAed ?? 0),
           extraChargeLabel: payload.extraChargeLabel || "",
@@ -238,6 +258,8 @@ export const usePosStore = create<PosState>()(
           customerPhone: "",
           kitchenNotes: "",
           paymentMethod: "CARD",
+          splitPayment: false,
+          cashPaidAed: null,
           packagingChargeAed: 0,
           extraChargeAed: 0,
           extraChargeLabel: "",
@@ -336,6 +358,8 @@ export const usePosStore = create<PosState>()(
           discountGross: fromFils(discount.grossFils),
           discountTax: fromFils(discount.taxFils),
           discountError,
+          cardPart: s.splitPayment ? fromFils(totals.grandTotalFils - toFils(s.cashPaidAed ?? 0)) : 0,
+          splitError: s.splitPayment ? splitPaymentError(toFils(s.cashPaidAed ?? 0), totals.grandTotalFils) : null,
         };
       },
 
@@ -363,6 +387,7 @@ export const usePosStore = create<PosState>()(
             customerPhone: customer.phone ?? null,
             kitchenNotes: s.kitchenNotes || null,
             paymentMethod: s.paymentMethod,
+            cashPaid: s.splitPayment ? s.cashPaidAed : null,
             packagingChargeAed: s.packagingChargeAed,
             extraChargeAed: s.extraChargeAed,
             extraChargeLabel: s.extraChargeLabel || null,
@@ -390,6 +415,8 @@ export const usePosStore = create<PosState>()(
         customerPhone: s.customerPhone,
         kitchenNotes: s.kitchenNotes,
         paymentMethod: s.paymentMethod,
+        splitPayment: s.splitPayment,
+        cashPaidAed: s.cashPaidAed,
         packagingChargeAed: s.packagingChargeAed,
         extraChargeAed: s.extraChargeAed,
         extraChargeLabel: s.extraChargeLabel,
