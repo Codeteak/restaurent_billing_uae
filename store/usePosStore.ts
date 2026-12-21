@@ -20,12 +20,15 @@ import {
   validateCustomerCheckout,
 } from "@/lib/validation";
 
+export const CHOOSE_PAYMENT = "Choose how the customer paid: CARD, CASH or CASH + CARD";
+
 type PosState = {
   lines: CartLine[];
   customerName: string;
   customerPhone: string;
   kitchenNotes: string;
-  paymentMethod: PaymentMethod;
+  /** null = not chosen yet: every new bill starts like this and cannot be saved until staff choose. */
+  paymentMethod: PaymentMethod | null;
   /** Paid part in cash, part by card; cashPaidAed = the cash part typed so far. */
   splitPayment: boolean;
   cashPaidAed: number | null;
@@ -120,7 +123,7 @@ export const usePosStore = create<PosState>()(
       customerName: "",
       customerPhone: "",
       kitchenNotes: "",
-      paymentMethod: "CARD",
+      paymentMethod: null,
       splitPayment: false,
       cashPaidAed: null,
       packagingChargeAed: 0,
@@ -257,7 +260,7 @@ export const usePosStore = create<PosState>()(
           customerName: "",
           customerPhone: "",
           kitchenNotes: "",
-          paymentMethod: "CARD",
+          paymentMethod: null,
           splitPayment: false,
           cashPaidAed: null,
           packagingChargeAed: 0,
@@ -305,11 +308,13 @@ export const usePosStore = create<PosState>()(
 
       getCheckoutBlockReason: () => {
         const s = get();
-        return getCheckoutBlockReason({
-          lineCount: s.lines.length,
-          name: s.customerName,
-          phone: s.customerPhone,
-        });
+        return (
+          getCheckoutBlockReason({
+            lineCount: s.lines.length,
+            name: s.customerName,
+            phone: s.customerPhone,
+          }) ?? (s.paymentMethod ? null : CHOOSE_PAYMENT)
+        );
       },
 
       getCheckoutHint: () => {
@@ -374,6 +379,7 @@ export const usePosStore = create<PosState>()(
           set({ customerError: customer.message || CUSTOMER_HELPER });
           return { ok: false, error: customer.message || CUSTOMER_HELPER };
         }
+        if (!s.paymentMethod) return { ok: false, error: CHOOSE_PAYMENT };
         let checkoutKey = s.checkoutKey;
         if (!s.editingOrderId && !checkoutKey) {
           checkoutKey = newKey();
@@ -409,6 +415,15 @@ export const usePosStore = create<PosState>()(
     }),
     {
       name: "uae-pos-cart",
+      version: 1,
+      // Before v1 a new bill started on CARD, so CARD on an open cart may never have been chosen.
+      // A bill already sent once (checkoutKey) is left alone, so its retry finds the saved bill.
+      migrate: (old, version) => {
+        const s = old as PosState;
+        return version < 1 && s.paymentMethod === "CARD" && !s.splitPayment && !s.editingOrderId && !s.checkoutKey
+          ? { ...s, paymentMethod: null }
+          : s;
+      },
       partialize: (s) => ({
         lines: s.lines,
         customerName: s.customerName,

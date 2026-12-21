@@ -56,16 +56,20 @@ export function toPrinterText(text: string): string {
 /** The double-size token line is one text line taller than a normal one. */
 const TOKEN_EXTRA_LINES = 1;
 
-/** "TOKEN #12" on one centred line, bold and double size (normal width if it would not fit). */
+/**
+ * "TOKEN #12" on one centred line, bold and double size (normal width if it would not fit).
+ * Centred with spaces like every other line, not with the printer's own centring: that one
+ * uses the printer's full head width, which is wider than our text, so it lands to the right.
+ */
 function tokenBytes(token: string, width: number): number[] {
   const label = tokenText(token);
   const wide = label.length * 2 <= width;
+  const pad = Math.max(0, Math.floor((width - label.length * (wide ? 2 : 1)) / 2));
   return [
-    ESC, 0x61, 0x01, // centre
+    ...new Array<number>(pad).fill(0x20), // normal-size spaces
     ESC, 0x21, wide ? 0x38 : 0x18, // bold, double height (+ double width)
     ...[...label].map((c) => c.charCodeAt(0)), 0x0a,
     ESC, 0x21, 0x00,
-    ESC, 0x61, 0x00,
   ];
 }
 

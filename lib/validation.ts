@@ -404,7 +404,8 @@ export const createOrderSchema = z.object({
   customerName: z.string().max(120).optional().nullable(),
   customerPhone: z.string().max(22).optional().nullable(),
   kitchenNotes: z.string().max(500).optional().nullable(),
-  paymentMethod: z.enum(["CARD", "CASH"]).default("CARD"),
+  /** No default: staff must say how the customer paid. */
+  paymentMethod: z.enum(["CARD", "CASH"], { message: "Choose how the customer paid" }),
   cashPaid: cashPart,
   packagingChargeAed: optionalChargeAed,
   extraChargeAed: optionalChargeAed,

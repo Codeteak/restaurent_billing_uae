@@ -114,6 +114,8 @@ export function PosTerminal() {
   const splitError = store.lines.length > 0 ? totals.splitError : null;
   const canCheckout = store.canCheckout() && !sessionBlock && !splitError;
   const extraLabel = store.extraChargeLabel.trim() || "Extra charge";
+  // New bills start with nothing chosen; point at the buttons once there is something to pay
+  const choosePayment = store.lines.length > 0 && !store.paymentMethod;
   const checkoutBlockReason = store.getCheckoutBlockReason() ?? sessionBlock ?? splitError;
   const checkoutHint = store.getCheckoutHint();
   const customerLive = validateCustomerCheckout({
@@ -406,7 +408,11 @@ export function PosTerminal() {
             </span>
           )}
         </h2>
-        <div className="flex gap-1 shrink-0" role="group" aria-label="Payment">
+        <div
+          className={cn("flex gap-1 shrink-0 rounded-lg", choosePayment && "ring-2 ring-amber-500 ring-offset-2")}
+          role="group"
+          aria-label="Payment"
+        >
           <Button
             type="button"
             variant={store.paymentMethod === "CARD" && !store.splitPayment ? "default" : "outline"}

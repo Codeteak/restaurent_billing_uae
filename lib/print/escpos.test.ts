@@ -41,7 +41,19 @@ describe("token line", () => {
 
   it("is one bold, double-size, centred line, then back to normal", () => {
     const out = str(enc(ticket("12")));
-    expect(out).toBe("SHOP".padEnd(30) + "\n\x1ba\x01\x1b!\x38TOKEN #12\n\x1b!\x00\x1ba\x00" + "1x Fries".padEnd(30));
+    expect(out).toBe("SHOP".padEnd(30) + "\n" + " ".repeat(6) + "\x1b!\x38TOKEN #12\n\x1b!\x00" + "1x Fries".padEnd(30));
+  });
+  it("sits in the middle of the text on every paper size (never the printer's own centring)", () => {
+    for (const w of [30, 32, 48]) {
+      for (const t of ["1", "12", "999", "1234567890"]) {
+        const out = str(enc(ticket(t, w)));
+        const m = /\n( *)\x1b!([\s\S])TOKEN/.exec(out)!;
+        const cols = (7 + t.length) * (m[2]!.charCodeAt(0) & 0x20 ? 2 : 1);
+        const left = m[1]!.length;
+        expect(Math.abs(w - cols - left - left)).toBeLessThanOrEqual(1);
+        expect(out).not.toContain("\x1ba");
+      }
+    }
   });
   it("a very long token is not printed wider than the paper", () => {
     for (const w of [30, 32, 48]) {
