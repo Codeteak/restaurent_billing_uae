@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
 import { usePosStore } from "@/store/usePosStore";
 import {
   categoryHasProducts,
@@ -62,6 +62,11 @@ const DISCOUNT_PRESETS = [5, 10, 15, 20] as const;
 
 export function PosTerminal() {
   const searchRef = useRef<HTMLInputElement>(null);
+  // Bring back the open cart before paint, once per page load (first render must match the server)
+  useLayoutEffect(() => {
+    // (persist is missing when the browser blocks storage)
+    if (usePosStore.persist?.hasHydrated() === false) void usePosStore.persist.rehydrate();
+  }, []);
   const { settings: shopSettings } = useShopSettings();
   const settings = shopSettings ? mergePrintSettings(shopSettings) : null;
   const [query, setQuery] = useState("");

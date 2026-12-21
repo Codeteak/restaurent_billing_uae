@@ -416,6 +416,8 @@ export const usePosStore = create<PosState>()(
     {
       name: "uae-pos-cart",
       version: 1,
+      // The server cannot see the saved cart: PosTerminal loads it right after the first render
+      skipHydration: true,
       // Before v1 a new bill started on CARD, so CARD on an open cart may never have been chosen.
       // A bill already sent once (checkoutKey) is left alone, so its retry finds the saved bill.
       migrate: (old, version) => {
