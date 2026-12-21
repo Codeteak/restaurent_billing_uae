@@ -114,6 +114,18 @@ export function withDefaults(
   return out;
 }
 
+/**
+ * Groups in the order the popup asks them: questions (chips, meal), then what they open
+ * (meal drink), then plain extras — whatever the add-ons' own order numbers are.
+ */
+export function pickerGroups(options: PosModifier[]): Array<[string, PosModifier[]]> {
+  const map = new Map<string, PosModifier[]>();
+  for (const o of options) map.set(o.groupName, [...(map.get(o.groupName) ?? []), o]);
+  const rank = (mods: PosModifier[]) =>
+    !mods.some((m) => m.askPopup || m.required) ? 2 : mods.every(hasParent) ? 1 : 0;
+  return [...map].sort((a, b) => rank(a[1]) - rank(b[1]));
+}
+
 /** The default choices of an item, ready for a bill line. */
 export function defaultModifiers(all: PosModifier[], target: ModifierTarget): LineModifier[] {
   const options = modifiersForProduct(all, target);

@@ -6,6 +6,7 @@ import {
   modifiersUnitFils,
   parentPicked,
   pickedParents,
+  pickerGroups,
   resolveLineModifiers,
   unitPriceWithModifiers,
   withDefaults,
@@ -75,17 +76,7 @@ function ModifierPicker({
   });
 
   const byId = useMemo(() => new Map(options.map((o) => [o.id, o])), [options]);
-  const groups = useMemo(() => {
-    const map = new Map<string, PosModifier[]>();
-    for (const o of options) {
-      const list = map.get(o.groupName) ?? [];
-      list.push(o);
-      map.set(o.groupName, list);
-    }
-    // The questions first (chips, meal and its drink), plain extras after
-    const asks = (mods: PosModifier[]) => mods.some((m) => m.askPopup || m.required);
-    return [...map.entries()].sort((a, b) => Number(asks(b[1])) - Number(asks(a[1])));
-  }, [options]);
+  const groups = useMemo(() => pickerGroups(options), [options]);
 
   const picked = pickedParents(options, new Set(Object.keys(qty).filter((id) => qty[id]! > 0)));
 

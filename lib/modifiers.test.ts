@@ -6,6 +6,7 @@ import {
   modifiersForProduct,
   defaultModifiers,
   needsChoiceOnAdd,
+  pickerGroups,
   withDefaults,
   parseModifierSnapshot,
   resolveLineModifiers,
@@ -298,6 +299,11 @@ describe("default choices and the popup", () => {
     const o = meals().map((m) => (m.id === "coke" ? { ...m, isDefault: true } : m));
     expect(withDefaults(o, {})).toEqual({});
     expect(withDefaults(o, { meal10: 1 }, {})).toEqual({ meal10: 1, coke: 1 });
+  });
+  it("asks the meal before its drink, extras last, even when the meal has the highest order number", () => {
+    const o = [mk({ id: "patty", groupName: "Add-ons", exclusive: false }), ...meals().filter((m) => m.groupName === "Drink"), ...meals()
+      .filter((m) => m.groupName === "Meal")].map((m, i) => ({ ...m, sortOrder: i }));
+    expect(pickerGroups(o).map(([g]) => g)).toEqual(["Meal", "Drink", "Add-ons"]);
   });
   it("two defaults in a pick-one group never both go on", () => {
     const o = chips(true).map((m) => ({ ...m, isDefault: true }));
