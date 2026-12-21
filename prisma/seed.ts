@@ -1,5 +1,6 @@
 import { PrismaClient, Role } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { ensureModifierGroups } from "./default-groups";
 import { CAFE_MIZA_MODIFIERS, CAFE_MIZA_PRODUCTS } from "./menu-cafe-miza";
 
 const prisma = new PrismaClient();
@@ -99,6 +100,7 @@ async function main() {
     });
   }
 
+  await ensureModifierGroups(prisma);
   for (const m of CAFE_MIZA_MODIFIERS) {
     const data = {
       name: m.name,
@@ -110,6 +112,8 @@ async function main() {
       maxQty: m.maxQty,
       exclusive: m.exclusive ?? false,
       requiresCode: m.requiresCode ?? null,
+      requiresGroup: m.requiresGroup ?? null,
+      isDefault: m.isDefault ?? false,
       sortOrder: m.sortOrder,
       isActive: true,
     };

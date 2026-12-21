@@ -13,6 +13,7 @@
  */
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { ensureModifierGroups } from "../prisma/default-groups";
 import { CAFE_MIZA_MODIFIERS, CAFE_MIZA_PRODUCTS } from "../prisma/menu-cafe-miza";
 
 const url = process.env.DIRECT_URL || process.env.DATABASE_URL;
@@ -61,6 +62,7 @@ async function loadSettings() {
     }
 
     const codes = CAFE_MIZA_MODIFIERS.map((m) => m.code);
+    await ensureModifierGroups(tx);
     for (const m of CAFE_MIZA_MODIFIERS) {
       const data = {
         name: m.name,
@@ -72,6 +74,8 @@ async function loadSettings() {
         maxQty: m.maxQty,
         exclusive: m.exclusive ?? false,
         requiresCode: m.requiresCode ?? null,
+        requiresGroup: m.requiresGroup ?? null,
+        isDefault: m.isDefault ?? false,
         sortOrder: m.sortOrder,
         isActive: true,
       };

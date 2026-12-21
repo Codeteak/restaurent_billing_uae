@@ -40,8 +40,25 @@ export interface PosModifier {
   maxQty: number;
   exclusive: boolean;
   requiresCode?: string | null;
+  /** Offered once any add-on of this group is on the line (wins over requiresCode). */
+  requiresGroup?: string | null;
+  /** Already chosen when the item is tapped. */
+  isDefault?: boolean;
   sortOrder: number;
   isActive: boolean;
+  /** From the group: open the popup when the item is tapped, and its heading. */
+  askPopup?: boolean;
+  question?: string | null;
+}
+
+/** Settings shared by every add-on of a group. */
+export interface PosModifierGroup {
+  id: string;
+  name: string;
+  question: string | null;
+  askPopup: boolean;
+  required: boolean;
+  exclusive: boolean;
 }
 
 /** Add-on chosen on a bill line — price is per unit of the line. */
@@ -65,6 +82,8 @@ export interface CartLine {
   qty: number;
   /** Chosen add-ons; unitPrice already includes them. */
   modifiers?: LineModifier[];
+  /** Line of a saved bill being edited: its add-ons as saved (modifierKey). */
+  savedModifiers?: string;
 }
 
 export interface ShopSettingsDTO {

@@ -26,6 +26,10 @@ export type MenuModifier = {
   maxQty: number;
   exclusive?: boolean;
   requiresCode?: string;
+  /** Offered once any add-on of this group is chosen (wins over requiresCode). */
+  requiresGroup?: string;
+  /** Already chosen when the item is tapped. */
+  isDefault?: boolean;
   sortOrder: number;
 };
 
@@ -140,7 +144,7 @@ export const CAFE_MIZA_MODIFIERS: MenuModifier[] = [
 
   // "MAKE IT MEAL · Add fries + drink · 18 AED" on a burger or wrap; the drink must be chosen
   { code: "MEAL", name: "Make It Meal (Fries + Drink)", groupName: "Meal", price: 18, categories: [], productSkus: MEAL_DISHES, maxQty: 1, sortOrder: 30 },
-  ...choiceGroup("MEAL_DRINK", "Meal drink", (d) => `Meal Drink: ${d}`, DRINKS, MEAL_DISHES, 40, { requiresCode: "MEAL" }),
+  ...choiceGroup("MEAL_DRINK", "Meal drink", (d) => `Meal Drink: ${d}`, DRINKS, MEAL_DISHES, 40, { requiresCode: "MEAL", requiresGroup: "Meal" }),
   // The "Make It Meal" item sold on its own also needs its drink
   ...choiceGroup("MEAL_ITEM_DRINK", "Meal drink", (d) => `Meal Drink: ${d}`, DRINKS, ["WR-M1"], 50),
 
@@ -150,4 +154,4 @@ export const CAFE_MIZA_MODIFIERS: MenuModifier[] = [
   // "LOADED CHIPS (BYOC) — choice of chips (Oman Chips, Doritos, Cheetos) with chicken or beef"
   ...choiceGroup("CHIPS", "Chips", (c) => `Chips: ${c}`, ["Oman Chips", "Doritos", "Cheetos"], ["TR-01"], 70),
   ...choiceGroup("CHIPS_TOPPING", "Chicken or beef", (t) => `With ${t}`, ["Chicken", "Beef"], ["TR-01"], 80),
-];
+].map((m) => (["CHIPS_OMAN_CHIPS", "CHIPS_TOPPING_CHICKEN"].includes(m.code) ? { ...m, isDefault: true } : m));

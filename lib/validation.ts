@@ -484,8 +484,23 @@ export const modifierInputSchema = z.object({
     .optional()
     .nullable()
     .transform((v) => (v && v.trim() ? v.trim().toUpperCase() : null)),
+  /** Missing = leave as it is. */
+  requiresGroup: z.string().trim().max(40).nullable().optional(),
+  isDefault: z.boolean().optional(),
   sortOrder: z.coerce.number().int().min(0).max(10000).default(0),
   isActive: z.boolean().default(true),
+});
+
+export const modifierGroupInputSchema = z.object({
+  id: z.string().max(64).optional().nullable(),
+  name: z.string().trim().min(1, "Enter a group name").max(40),
+  question: z.string().trim().max(60).optional().nullable(),
+  askPopup: z.boolean().default(false),
+  required: z.boolean().default(false),
+  exclusive: z.boolean().default(false),
+  /** Every add-on of the group, and which of them are already chosen. */
+  addonIds: z.array(z.string().min(1).max(64)).max(500).default([]),
+  defaultIds: z.array(z.string().min(1).max(64)).max(500).default([]),
 });
 
 export const settingsSchema = z.object({

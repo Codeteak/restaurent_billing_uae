@@ -152,13 +152,13 @@ describe("KOT add-ons with the Cafe Miza menu", () => {
 
   it("required choices: refused without them, printed for the kitchen with them", async () => {
     const noChoice = await createOrderAction({ ...base, items: [line("TR-01", 1)] });
-    expect(noChoice).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chips and Chicken or beef" });
+    expect(noChoice).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chips and Chicken or beef (refresh the page if you do not see it)" });
     const half = await createOrderAction({ ...base, items: [line("TR-01", 1, [["CHIPS_DORITOS", 1]])] });
-    expect(half).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chicken or beef" });
+    expect(half).toEqual({ ok: false, error: "Loaded Chips (BYOC): Choose Chicken or beef (refresh the page if you do not see it)" });
     const noDip = await createOrderAction({ ...base, items: [line("TD-S4", 1)] });
     expect(noDip.ok).toBe(false);
     const mealNoDrink = await createOrderAction({ ...base, items: [line("CB-02", 1, [["MEAL", 1]])] });
-    expect(mealNoDrink).toEqual({ ok: false, error: "Miza Burg: Choose Meal drink" });
+    expect(mealNoDrink).toEqual({ ok: false, error: "Miza Burg: Choose Meal drink (refresh the page if you do not see it)" });
     // chips choices are not offered on Slider Duo (same category)
     const wrongItem = await createOrderAction({ ...base, items: [line("TR-02", 1, [["CHIPS_DORITOS", 1]])] });
     expect(wrongItem.ok).toBe(false);

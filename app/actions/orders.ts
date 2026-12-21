@@ -366,6 +366,7 @@ async function loadModifierRules(ids: string[]): Promise<Map<string, ModifierRul
         maxQty: m.maxQty,
         exclusive: m.exclusive,
         requiresCode: m.requiresCode,
+        requiresGroup: m.requiresGroup,
         isActive: m.isActive,
       },
     ])
@@ -414,7 +415,11 @@ async function authorizeCartItems(
       return { ok: false, error: `Product not found or inactive: ${line.sku || line.name}` };
     }
     const mods = resolveLineModifiers({ category: product.category, sku: product.sku }, line.modifiers, rules);
-    if (!mods.ok) return { ok: false, error: `${product.name}: ${mods.error}` };
+    if (!mods.ok) {
+      // A till opened before the add-ons changed does not show the new choice yet
+      const hint = mods.error.startsWith("Choose ") ? " (refresh the page if you do not see it)" : "";
+      return { ok: false, error: `${product.name}: ${mods.error}${hint}` };
+    }
     authorized.push({
       productId: product.id,
       sku: product.sku,

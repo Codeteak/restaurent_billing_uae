@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
-import { formatModifierList } from "@/lib/modifiers";
+import { formatModifierList, modifierKey } from "@/lib/modifiers";
 import { EDIT_WINDOW_HOURS, isWithinEditWindow } from "@/lib/orders/return-policy";
 import { useRouter } from "next/navigation";
 import { getCurrentUser } from "@/app/actions/auth";
@@ -780,6 +780,7 @@ export function OrdersClient() {
                         taxInclusive: i.taxInclusive,
                         qty: i.qty,
                         modifiers: i.modifiers ?? [],
+                        savedModifiers: modifierKey(i.modifiers),
                       })),
                     });
                     setSelected(null);

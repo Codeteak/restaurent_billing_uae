@@ -3,9 +3,14 @@
 import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { deleteModifierAction, upsertModifierAction } from "@/app/actions/modifiers";
-import { applyModifierLocally, removeModifierLocally } from "@/lib/catalog/modifiers";
-import type { PosModifier } from "@/lib/types";
+import {
+  deleteModifierAction,
+  deleteModifierGroupAction,
+  upsertModifierAction,
+  upsertModifierGroupAction,
+} from "@/app/actions/modifiers";
+import { applyModifierLocally, removeModifierLocally, replaceModifiersLocally } from "@/lib/catalog/modifiers";
+import type { PosModifier, PosModifierGroup } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -51,12 +56,16 @@ function scopeText(m: PosModifier, nameBySku: Map<string, string>): string {
 
 export function AddonsClient({
   initialModifiers,
+  initialGroups,
   products,
 }: {
   initialModifiers: PosModifier[];
+  initialGroups: PosModifierGroup[];
   products: AddonProduct[];
 }) {
   const [list, setList] = useState<PosModifier[]>(initialModifiers);
+  const [groupList, setGroupList] = useState<PosModifierGroup[]>(initialGroups);
+  const [editingGroup, setEditingGroup] = useState<PosModifierGroup | "new" | null>(null);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [editing, setEditing] = useState<PosModifier | "new" | null>(null);
@@ -74,17 +83,21 @@ export function AddonsClient({
       return [m.name, m.nameAlt ?? "", m.code, m.groupName].some((s) => s.toLocaleLowerCase().includes(needle));
     });
     const byGroup = new Map<string, PosModifier[]>();
+    // Groups without add-ons show too, unless a search or filter is on
+    if (!needle && status === "all") for (const g of groupList) byGroup.set(g.name, []);
     for (const m of rows) byGroup.set(m.groupName, [...(byGroup.get(m.groupName) ?? []), m]);
     return [...byGroup.entries()]
       .map(([name, items]) => ({
         name,
+        settings: groupList.find((g) => g.name === name) ?? null,
         first: Math.min(...items.map((i) => i.sortOrder)),
         items: items.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
       }))
       .sort((a, b) => a.first - b.first || a.name.localeCompare(b.name));
-  }, [list, q, status]);
+  }, [list, groupList, q, status]);
 
-  const saved = (m: PosModifier) => {
+  const saved = (m: PosModifier, g: PosModifierGroup) => {
+    setGroupList((prev) => [...prev.filter((x) => x.id !== g.id), g]);
     applyModifierLocally(m);
     setList((prev) => (prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m]));
   };
@@ -94,7 +107,7 @@ export function AddonsClient({
       try {
         const res = await upsertModifierAction({ ...m, isActive: !m.isActive });
         if (!res.ok) return void toast.error(res.error);
-        saved(res.modifier);
+        saved(res.modifier, res.group);
         toast.success(`${res.modifier.name} is now ${res.modifier.isActive ? "on" : "off"}`);
       } catch {
         toast.error("Connection problem — not saved");
@@ -104,6 +117,11 @@ export function AddonsClient({
   const openEditor = (m: PosModifier | "new") => {
     setEditorKey((k) => k + 1);
     setEditing(m);
+  };
+
+  const openGroup = (g: PosModifierGroup | "new") => {
+    setEditorKey((k) => k + 1);
+    setEditingGroup(g);
   };
 
   const activeCount = list.filter((m) => m.isActive).length;
@@ -126,9 +144,14 @@ export function AddonsClient({
             each unit of the item and taxed like the item.
           </p>
         </div>
-        <Button className="h-11" onClick={() => openEditor("new")}>
-          New add-on
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" className="h-11" onClick={() => openGroup("new")}>
+            New group
+          </Button>
+          <Button className="h-11" onClick={() => openEditor("new")}>
+            New add-on
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -169,9 +192,29 @@ export function AddonsClient({
 
       {groups.map((g) => (
         <section key={g.name} className="space-y-1.5">
-          <h2 className="text-sm font-semibold text-muted-foreground">
-            {g.name} <span className="font-normal">({g.items.length})</span>
-          </h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="text-sm font-semibold text-muted-foreground">
+              {g.name} <span className="font-normal">({g.items.length})</span>
+            </h2>
+            <div className="flex flex-wrap gap-1 text-[11px]">
+              {g.settings?.askPopup && <Tag tone="green">Popup</Tag>}
+              {g.settings?.required && <Tag tone="amber">Must choose</Tag>}
+              {g.settings?.exclusive && <Tag>Pick one</Tag>}
+            </div>
+            {g.settings && (
+              <Button
+                variant="outline"
+                className="ms-auto h-9"
+                onClick={() => openGroup(g.settings!)}
+                aria-label={`Edit group ${g.name}`}
+              >
+                Edit group
+              </Button>
+            )}
+          </div>
+          {g.items.length === 0 && (
+            <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">No add-ons in this group yet.</p>
+          )}
           <ul className="space-y-1.5">
             {g.items.map((m) => (
               <li
@@ -188,10 +231,10 @@ export function AddonsClient({
                   </p>
                   <p className="text-xs text-muted-foreground">For: {scopeText(m, nameBySku)}</p>
                   <div className="mt-1 flex flex-wrap gap-1 text-[11px]">
-                    {m.required && <Tag tone="amber">Must choose</Tag>}
-                    {m.exclusive && <Tag>Pick one</Tag>}
+                    {m.isDefault && <Tag tone="green">Default</Tag>}
                     {m.maxQty > 1 && <Tag>Up to {m.maxQty} per item</Tag>}
-                    {m.requiresCode && (
+                    {m.requiresGroup && <Tag>With any {m.requiresGroup}</Tag>}
+                    {m.requiresCode && !m.requiresGroup && (
                       <Tag>With {list.find((x) => x.code === m.requiresCode)?.name ?? m.requiresCode}</Tag>
                     )}
                     {!m.isActive && <Tag tone="red">Off</Tag>}
@@ -227,6 +270,7 @@ export function AddonsClient({
               key={editorKey}
               initial={editing === "new" ? null : editing}
               all={list}
+              groups={groupList}
               products={products}
               onClose={() => setEditing(null)}
               onSaved={saved}
@@ -238,16 +282,237 @@ export function AddonsClient({
           )}
         </DialogContent>
       </Dialog>
+
+      <Dialog open={editingGroup !== null} onOpenChange={(o) => !o && setEditingGroup(null)}>
+        <DialogContent className="max-w-2xl max-h-[92dvh] overflow-y-auto">
+          {editingGroup !== null && (
+            <GroupEditor
+              key={editorKey}
+              initial={editingGroup === "new" ? null : editingGroup}
+              all={list}
+              onClose={() => setEditingGroup(null)}
+              onSaved={(modifiers, saved) => {
+                setList(modifiers);
+                setGroupList(saved);
+                replaceModifiersLocally(modifiers);
+              }}
+              onDeleted={(id) => setGroupList((prev) => prev.filter((g) => g.id !== id))}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
-function Tag({ children, tone }: { children: React.ReactNode; tone?: "amber" | "red" }) {
+function GroupEditor({
+  initial,
+  all,
+  onClose,
+  onSaved,
+  onDeleted,
+}: {
+  initial: PosModifierGroup | null;
+  all: PosModifier[];
+  onClose: () => void;
+  onSaved: (modifiers: PosModifier[], groups: PosModifierGroup[]) => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [name, setName] = useState(initial?.name ?? "");
+  const [question, setQuestion] = useState(initial?.question ?? "");
+  const [askPopup, setAskPopup] = useState(initial?.askPopup ?? true);
+  const [required, setRequired] = useState(initial?.required ?? false);
+  const [exclusive, setExclusive] = useState(initial?.exclusive ?? true);
+  const inGroup = (m: PosModifier) => !!initial && m.groupName === initial.name;
+  const [ids, setIds] = useState<string[]>(() => all.filter(inGroup).map((m) => m.id));
+  const [defaults, setDefaults] = useState<string[]>(() => all.filter((m) => inGroup(m) && m.isDefault).map((m) => m.id));
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pending, start] = useTransition();
+  /** The main group: add-ons leave it by joining another group. */
+  const isBase = initial?.name === "Add-ons";
+  // This group's add-ons first
+  const rows = useMemo(
+    () =>
+      [...all].sort(
+        (a, b) =>
+          Number(b.groupName === initial?.name) - Number(a.groupName === initial?.name) ||
+          a.sortOrder - b.sortOrder ||
+          a.name.localeCompare(b.name)
+      ),
+    [all, initial]
+  );
+
+  const toggleIn = (id: string) => {
+    if (ids.includes(id)) setDefaults((d) => d.filter((x) => x !== id));
+    setIds((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
+  };
+
+  const save = () =>
+    start(async () => {
+      try {
+        const res = await upsertModifierGroupAction({
+          id: initial?.id ?? null,
+          name,
+          question: question.trim() || null,
+          askPopup,
+          required,
+          exclusive,
+          addonIds: ids,
+          defaultIds: defaults,
+        });
+        if (!res.ok) return void toast.error(res.error);
+        onSaved(res.modifiers, res.groups);
+        toast.success(`${initial ? "Saved" : "Added"} group ${name.trim()}`);
+        onClose();
+      } catch {
+        toast.error("Connection problem — not saved");
+      }
+    });
+
+  const remove = () =>
+    start(async () => {
+      if (!initial) return;
+      try {
+        const res = await deleteModifierGroupAction(initial.id);
+        if (!res.ok) {
+          setConfirmDelete(false);
+          return void toast.error(res.error);
+        }
+        onDeleted(initial.id);
+        toast.success(`Deleted group ${initial.name}`);
+        onClose();
+      } catch {
+        toast.error("Connection problem — not deleted");
+      }
+    });
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{initial ? `Edit group ${initial.name}` : "New group"}</DialogTitle>
+        <DialogDescription>These settings are for every add-on in the group.</DialogDescription>
+      </DialogHeader>
+
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="Group name *">
+            <Input className="h-11" value={name} disabled={isBase} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sauce" maxLength={40} />
+          </Field>
+          <Field label="Question in the popup (optional)" hint="Empty = the group name is shown.">
+            <Input className="h-11" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="e.g. Which sauce?" maxLength={60} />
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <Check
+            checked={askPopup}
+            onChange={setAskPopup}
+            title="Open popup on tap"
+            hint="On: staff are asked each time; the default is already chosen. Off: the default goes straight on the bill, and the Add-ons button opens the popup to change it."
+          />
+          <Check checked={required} onChange={setRequired} title="Must choose" hint="The item cannot be billed without a choice. With no default, the popup always opens." />
+          <Check checked={exclusive} onChange={setExclusive} title="Pick only one" hint="Only one add-on from this group per item (e.g. one drink)." />
+        </div>
+
+        <fieldset className="space-y-2 rounded-lg border p-3">
+          <legend className="px-1 text-xs font-medium">Add-ons in this group ({ids.length})</legend>
+          <p className="text-[11px] text-muted-foreground">
+            Tick the add-ons that belong here. “Default” = already chosen for the item; if it has a price, that is charged too.
+          </p>
+          <ul className="max-h-72 space-y-0.5 overflow-y-auto rounded-md border p-1">
+            {rows.map((m) => {
+              const on = ids.includes(m.id);
+              const def = defaults.includes(m.id);
+              return (
+                <li key={m.id} className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/50">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="size-4 shrink-0"
+                      checked={on}
+                      disabled={isBase && inGroup(m)}
+                      onChange={() => toggleIn(m.id)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block leading-tight">
+                        {m.name} {m.price > 0 ? `+${m.price.toFixed(2)}` : ""}
+                        {!m.isActive && <span className="text-muted-foreground"> (off)</span>}
+                      </span>
+                      {!inGroup(m) && <span className="block text-[11px] text-muted-foreground">now in {m.groupName}</span>}
+                    </span>
+                  </label>
+                  {on && (
+                    <button
+                      type="button"
+                      aria-pressed={def}
+                      aria-label={`Default ${m.name}`}
+                      onClick={() => setDefaults((d) => (def ? d.filter((x) => x !== m.id) : [...d, m.id]))}
+                      className={cn("shrink-0 rounded-md border px-2 py-1.5 text-xs", def ? "border-emerald-700 bg-emerald-700 text-white" : "bg-white")}
+                    >
+                      {def ? "Default ✓" : "Default"}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+            {rows.length === 0 && <li className="p-2 text-xs text-muted-foreground">No add-ons yet. Save the group, then add them.</li>}
+          </ul>
+          {!isBase && initial && (
+            <p className="text-[11px] text-muted-foreground">An add-on you untick goes back to the “Add-ons” group.</p>
+          )}
+        </fieldset>
+      </div>
+
+      <DialogFooter className="gap-2 sm:justify-between">
+        {initial && !isBase ? (
+          confirmDelete ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-red-700">Delete group “{initial.name}”?</span>
+              <Button variant="destructive" className="h-10" disabled={pending} onClick={remove}>
+                Yes, delete
+              </Button>
+              <Button variant="outline" className="h-10" disabled={pending} onClick={() => setConfirmDelete(false)}>
+                Keep
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 border-red-200 text-red-700 hover:bg-red-50"
+              disabled={pending}
+              onClick={() => {
+                const inside = all.filter(inGroup).length;
+                if (inside) return void toast.error(`This group still has ${inside} add-on${inside === 1 ? "" : "s"} — move or delete them first`);
+                setConfirmDelete(true);
+              }}
+            >
+              Delete group
+            </Button>
+          )
+        ) : (
+          <span />
+        )}
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" className="h-11" disabled={pending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button className="h-11 min-w-24" disabled={pending || !name.trim()} onClick={save}>
+            {pending && !confirmDelete ? "Saving…" : initial ? "Save" : "Add group"}
+          </Button>
+        </div>
+      </DialogFooter>
+    </>
+  );
+}
+
+function Tag({ children, tone }: { children: React.ReactNode; tone?: "amber" | "red" | "green" }) {
   return (
     <span
       className={cn(
         "rounded-full border px-2 py-0.5",
         tone === "amber" && "border-amber-300 bg-amber-50 text-amber-900",
+        tone === "green" && "border-emerald-300 bg-emerald-50 text-emerald-900",
         tone === "red" && "border-red-200 bg-red-50 text-red-800",
         !tone && "bg-muted/50 text-muted-foreground"
       )}
@@ -292,6 +557,7 @@ function Check({
 function AddonEditor({
   initial,
   all,
+  groups,
   products,
   onClose,
   onSaved,
@@ -299,9 +565,10 @@ function AddonEditor({
 }: {
   initial: PosModifier | null;
   all: PosModifier[];
+  groups: PosModifierGroup[];
   products: AddonProduct[];
   onClose: () => void;
-  onSaved: (m: PosModifier) => void;
+  onSaved: (m: PosModifier, g: PosModifierGroup) => void;
   onDeleted: (id: string) => void;
 }) {
   const isNew = !initial;
@@ -312,10 +579,13 @@ function AddonEditor({
   const [scopeAll, setScopeAll] = useState(!initial || (!initial.categories.length && !initial.productSkus.length));
   const [categories, setCategories] = useState<string[]>(initial?.categories ?? []);
   const [skus, setSkus] = useState<string[]>(initial?.productSkus ?? []);
-  const [required, setRequired] = useState(initial?.required ?? false);
-  const [exclusive, setExclusive] = useState(initial?.exclusive ?? false);
+  const [isDefault, setIsDefault] = useState(initial?.isDefault ?? false);
+  const group = groups.find((g) => g.name === groupName);
   const [maxQty, setMaxQty] = useState(String(initial?.maxQty ?? 1));
-  const [requiresCode, setRequiresCode] = useState(initial?.requiresCode ?? "");
+  /** "" | "group:<name>" | "code:<add-on code>" */
+  const [needs, setNeeds] = useState(
+    initial?.requiresGroup ? `group:${initial.requiresGroup}` : initial?.requiresCode ? `code:${initial.requiresCode}` : ""
+  );
   const [sortOrder, setSortOrder] = useState(String(initial?.sortOrder ?? Math.max(0, ...all.map((m) => m.sortOrder)) + 10));
   const [isActive, setIsActive] = useState(initial?.isActive ?? true);
   const [pq, setPq] = useState("");
@@ -326,9 +596,12 @@ function AddonEditor({
     () => [...new Set([...products.map((p) => p.category), ...categories])].filter(Boolean).sort(),
     [products, categories]
   );
-  const groupNames = useMemo(() => [...new Set(all.map((m) => m.groupName))].sort(), [all]);
+  const groupNames = useMemo(
+    () => [...new Set(["Add-ons", ...groups.map((g) => g.name), ...all.map((m) => m.groupName)])].sort(),
+    [groups, all]
+  );
   const parents = all.filter((m) => m.id !== initial?.id).sort((a, b) => a.name.localeCompare(b.name));
-  const dependents = initial ? all.filter((m) => m.requiresCode === initial.code) : [];
+  const dependents = initial ? all.filter((m) => m.requiresCode === initial.code && !m.requiresGroup) : [];
 
   const shownProducts = useMemo(() => {
     const n = pq.trim().toLocaleLowerCase();
@@ -361,15 +634,15 @@ function AddonEditor({
           price: priceNum,
           categories: scopeAll ? [] : categories,
           productSkus: scopeAll ? [] : skus,
-          required,
           maxQty,
-          exclusive,
-          requiresCode: requiresCode || null,
+          isDefault,
+          requiresGroup: needs.startsWith("group:") ? needs.slice(6) : null,
+          requiresCode: needs.startsWith("code:") ? needs.slice(5) : null,
           sortOrder,
           isActive,
         });
         if (!res.ok) return void toast.error(res.error);
-        onSaved(res.modifier);
+        onSaved(res.modifier, res.group);
         toast.success(`${isNew ? "Added" : "Saved"} ${res.modifier.name}`);
         onClose();
       } catch {
@@ -415,13 +688,21 @@ function AddonEditor({
           <Field label="Price (AED)" hint="Added for every unit of the item. 0 = free.">
             <Input className="h-11" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0.00" />
           </Field>
-          <Field label="Group" hint="Add-ons in a group show together on the bill screen.">
-            <Input className="h-11" list="addon-groups" value={groupName} onChange={(e) => setGroupName(e.target.value)} maxLength={40} />
-            <datalist id="addon-groups">
+          <Field
+            label="Group"
+            hint={
+              group
+                ? `Group rules: ${[group.askPopup && "opens the popup", group.required && "must choose", group.exclusive && "pick only one"].filter(Boolean).join(", ") || "none"}. Change them with “Edit group”.`
+                : "Add-ons in a group show together on the bill screen."
+            }
+          >
+            <select className={NATIVE_SELECT} value={groupName} onChange={(e) => setGroupName(e.target.value)}>
               {groupNames.map((g) => (
-                <option key={g} value={g} />
+                <option key={g} value={g}>
+                  {g}
+                </option>
               ))}
-            </datalist>
+            </select>
           </Field>
         </div>
 
@@ -477,23 +758,34 @@ function AddonEditor({
           )}
         </fieldset>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Check checked={required} onChange={setRequired} title="Must choose" hint="The cashier has to pick one from this group before the item can be billed." />
-          <Check checked={exclusive} onChange={setExclusive} title="Pick only one" hint="Only one add-on from this group per item (e.g. one drink)." />
-        </div>
+        <Check
+          checked={isDefault}
+          onChange={setIsDefault}
+          title="Default"
+          hint="Already chosen when the item is tapped; staff can change it. If it has a price, that is charged too."
+        />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="Max per item" hint="e.g. 3 extra patties">
             <Input className="h-11" inputMode="numeric" value={maxQty} onChange={(e) => setMaxQty(e.target.value)} />
           </Field>
           <Field label="Only offered with" hint="Shows after this one is chosen (e.g. drinks with a meal).">
-            <select className={NATIVE_SELECT} value={requiresCode} onChange={(e) => setRequiresCode(e.target.value)}>
+            <select className={NATIVE_SELECT} value={needs} onChange={(e) => setNeeds(e.target.value)}>
               <option value="">Nothing — always offered</option>
-              {parents.map((m) => (
-                <option key={m.id} value={m.code}>
-                  {m.name} ({m.groupName})
-                </option>
-              ))}
+              <optgroup label="Any add-on of a group">
+                {groupNames.filter((g) => g !== groupName).map((g) => (
+                  <option key={g} value={`group:${g}`}>
+                    Any {g}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="One add-on">
+                {parents.map((m) => (
+                  <option key={m.id} value={`code:${m.code}`}>
+                    {m.name} +{m.price.toFixed(2)} ({m.groupName})
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </Field>
           <Field label="Order" hint="Lower numbers show first.">

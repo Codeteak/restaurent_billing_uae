@@ -23,9 +23,12 @@ import {
   subscribeModifiers,
 } from "@/lib/catalog/modifiers";
 import {
+  defaultModifiers,
   formatModifierList,
   missingRequiredGroups,
+  modifierKey,
   needsChoiceOnAdd,
+  unitPriceWithModifiers,
   type ModifierTarget,
 } from "@/lib/modifiers";
 import { ModifierDialog } from "@/components/pos/ModifierDialog";
@@ -37,7 +40,7 @@ import {
   useCurrentShift,
 } from "@/components/pos/SessionParts";
 import type { DrawerAnswer, DrawerQuestion } from "@/lib/shift/ledger";
-import type { PosModifier } from "@/lib/types";
+import type { CartLine, PosModifier } from "@/lib/types";
 import { createOrderAction, editOrderAction } from "@/app/actions/orders";
 import { useShopSettings } from "@/components/pos/ShopSettingsContext";
 import { setCachedOrderDetail, invalidateCachedOrderDetail } from "@/lib/orders/detail-cache";
@@ -95,7 +98,9 @@ export function PosTerminal() {
   const [freshLineKey, setFreshLineKey] = useState<string | null>(null);
 
   /** Required choice groups this bill line still needs ("Chips", "Meal drink"…). */
-  function lineMissingChoices(line: { productId: string; sku: string; modifiers?: { id: string; qty: number }[] }) {
+  function lineMissingChoices(line: CartLine) {
+    // A saved bill keeps its lines as they were sold, even if the choices were added later
+    if (store.editingOrderId && line.savedModifiers === modifierKey(line.modifiers)) return [];
     const p = getProductById(line.productId);
     if (!p || !modifierCatalog.length) return [];
     return missingRequiredGroups({ category: p.category, sku: p.sku }, line.modifiers, modifierCatalog);
@@ -375,18 +380,24 @@ export function PosTerminal() {
       setModLineKey(key);
       return;
     }
-    store.addProduct(p);
-    toast.message(p.name, { description: formatCurrency(p.price) });
+    // Defaults go on straight away; the line's Add-ons button changes them
+    const defaults = defaultModifiers(modifierCatalog, target);
+    store.addProduct(p, defaults);
+    toast.message(p.name, {
+      description: [formatCurrency(unitPriceWithModifiers(p.price, defaults)), formatModifierList(defaults)]
+        .filter(Boolean)
+        .join(" · "),
+    });
   };
 
   const closeModifierDialog = () => {
-    const key = modLineKey;
-    if (key && key === freshLineKey) {
-      const line = usePosStore.getState().lines.find((l) => l.key === key);
-      if (line && lineMissingChoices(line).length) store.removeLine(key);
-    }
     setFreshLineKey(null);
     setModLineKey(null);
+  };
+  /** Cancel on an item just tapped takes it back off the bill. */
+  const cancelModifierDialog = () => {
+    if (modLineKey && modLineKey === freshLineKey) store.removeLine(modLineKey);
+    closeModifierDialog();
   };
 
   const cartPanel = (opts?: { showClose?: boolean }) => (
@@ -1043,8 +1054,11 @@ export function PosTerminal() {
         target={modTarget}
         options={modLine ? getModifiersForProduct(modTarget) : []}
         fresh={!!modLineKey && modLineKey === freshLineKey}
-        onClose={closeModifierDialog}
-        onApply={(key, mods) => store.setLineModifiers(key, mods)}
+        onClose={cancelModifierDialog}
+        onApply={(key, mods) => {
+          store.setLineModifiers(key, mods);
+          closeModifierDialog();
+        }}
       />
 
       <Sheet open={cartOpen} onOpenChange={setCartOpen}>

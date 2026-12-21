@@ -4,7 +4,9 @@ import {
   modifierKey,
   missingRequiredGroups,
   modifiersForProduct,
+  defaultModifiers,
   needsChoiceOnAdd,
+  withDefaults,
   parseModifierSnapshot,
   resolveLineModifiers,
   unitPriceWithModifiers,
@@ -245,5 +247,60 @@ describe("receipts with add-ons", () => {
     expect(text).toContain("1x Classic Burg");
     expect(text).toContain("+ Add-on Patty x2");
     expect(text).not.toContain("+10.00");
+  });
+});
+
+describe("default choices and the popup", () => {
+  const mk = (r: Partial<PosModifier> & Pick<PosModifier, "id" | "groupName">): PosModifier => ({
+    code: r.id.toUpperCase(), name: r.id, price: 0, categories: [], productSkus: [], required: false, maxQty: 1,
+    exclusive: true, requiresCode: null, requiresGroup: null, sortOrder: 0, isActive: true, ...r,
+  });
+  const chips = (askPopup: boolean, dflt = true) => [
+    mk({ id: "oman", groupName: "Chips", required: true, askPopup, isDefault: dflt, sortOrder: 1 }),
+    mk({ id: "doritos", groupName: "Chips", required: true, askPopup, sortOrder: 2 }),
+    mk({ id: "chicken", groupName: "Meat", required: true, askPopup, isDefault: dflt, sortOrder: 3 }),
+    mk({ id: "beef", groupName: "Meat", required: true, askPopup, sortOrder: 4 }),
+  ];
+  const meals = (extra: Partial<PosModifier> = {}) => [
+    mk({ id: "meal10", groupName: "Meal", price: 10, askPopup: true, sortOrder: 1, ...extra }),
+    mk({ id: "meal18", groupName: "Meal", price: 18, askPopup: true, productSkus: ["WR-01"], sortOrder: 2 }),
+    mk({ id: "coke", groupName: "Drink", required: true, askPopup: true, requiresGroup: "Meal", sortOrder: 3 }),
+    mk({ id: "water", groupName: "Drink", required: true, askPopup: true, requiresGroup: "Meal", sortOrder: 4 }),
+  ];
+  const item = { category: "X", sku: "TR-01" };
+  const ids = (m: { id: string }[]) => m.map((x) => x.id);
+
+  it("defaults are chosen; the popup setting decides whether staff are asked", () => {
+    expect(ids(defaultModifiers(chips(true), item))).toEqual(["oman", "chicken"]);
+    expect(needsChoiceOnAdd(chips(true), item)).toBe(true);
+    expect(needsChoiceOnAdd(chips(false), item)).toBe(false);
+  });
+  it("a must-choose group without a default always asks", () => {
+    expect(needsChoiceOnAdd(chips(false, false), item)).toBe(true);
+  });
+  it("changing a default keeps the change", () => {
+    const o = chips(true);
+    expect(withDefaults(o, { doritos: 1, chicken: 1 }, { oman: 1, chicken: 1 })).toEqual({ doritos: 1, chicken: 1 });
+    expect(withDefaults(o, { chicken: 1 }, { oman: 1, chicken: 1 })).toEqual({ chicken: 1 }); // taken off, stays off
+  });
+  it("any meal asks for the drink, no meal does not", () => {
+    const cat = new Map(meals().map((m) => [m.id, m]));
+    const wrap = { category: "W", sku: "WR-01" };
+    expect(resolveLineModifiers(wrap, [], cat)).toMatchObject({ ok: true });
+    for (const id of ["meal10", "meal18"]) {
+      expect(resolveLineModifiers(wrap, [{ id, qty: 1 }], cat)).toEqual({ ok: false, error: "Choose Drink" });
+      expect(resolveLineModifiers(wrap, [{ id, qty: 1 }, { id: "water", qty: 1 }], cat)).toMatchObject({ ok: true });
+    }
+    expect(resolveLineModifiers(wrap, [{ id: "water", qty: 1 }], cat)).toEqual({ ok: false, error: "water needs Meal" });
+    expect(resolveLineModifiers(wrap, [{ id: "meal10", qty: 1 }, { id: "meal18", qty: 1 }, { id: "coke", qty: 1 }], cat)).toEqual({ ok: false, error: "Pick only one Meal" });
+  });
+  it("a default drink comes with the meal only once the meal is chosen", () => {
+    const o = meals().map((m) => (m.id === "coke" ? { ...m, isDefault: true } : m));
+    expect(withDefaults(o, {})).toEqual({});
+    expect(withDefaults(o, { meal10: 1 }, {})).toEqual({ meal10: 1, coke: 1 });
+  });
+  it("two defaults in a pick-one group never both go on", () => {
+    const o = chips(true).map((m) => ({ ...m, isDefault: true }));
+    expect(ids(defaultModifiers(o, item))).toEqual(["oman", "chicken"]);
   });
 });

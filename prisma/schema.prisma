@@ -158,12 +158,42 @@ model Modifier {
    * Only allowed when the modifier with this code is also on the line.
    */
   requiresCode String?
+  /**
+   * Only offered once any add-on of this group is on the line (e.g. drinks with any "Meal").
+   * Wins over requiresCode.
+   */
+  requiresGroup String?
+  /**
+   * Already chosen when the item is tapped (staff can change it).
+   */
+  isDefault    Boolean  @default(false)
   sortOrder    Int      @default(0)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   @@index([isActive, sortOrder])
+}
+
+/**
+ * Settings of an add-on group. Modifier.groupName holds the name; required / exclusive are
+ * copied to every add-on of the group on save, so billing checks read the add-on rows alone.
+ */
+model ModifierGroup {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  /**
+   * Popup heading, e.g. "Make it a meal?".
+   */
+  question  String?
+  /**
+   * Open the popup when an item with this group is tapped.
+   */
+  askPopup  Boolean  @default(false)
+  required  Boolean  @default(false)
+  exclusive Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 }
 
 model Order {

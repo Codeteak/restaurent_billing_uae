@@ -66,6 +66,11 @@ export function removeModifierLocally(id: string) {
   setModifiers(modifiers.filter((m) => m.id !== id));
 }
 
+/** After an admin saves a group: every add-on, on or off, as the server has them now. */
+export function replaceModifiersLocally(list: PosModifier[]) {
+  setModifiers(list.filter((m) => m.isActive));
+}
+
 /** After an admin edit — update the local list without a round trip. */
 export function applyModifierLocally(mod: PosModifier) {
   const others = modifiers.filter((m) => m.id !== mod.id);

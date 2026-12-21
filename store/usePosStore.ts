@@ -45,7 +45,8 @@ type PosState = {
    */
   checkoutKey: string | null;
 
-  addProduct: (product: PosProduct) => void;
+  /** Adds one, with its default add-ons if any; the same item + add-ons goes up in quantity. */
+  addProduct: (product: PosProduct, modifiers?: LineModifier[]) => void;
   /** Always a new line (for items that need a choice first); returns its key. */
   addProductLine: (product: PosProduct) => string;
   setQty: (key: string, qty: number) => void;
@@ -134,11 +135,12 @@ export const usePosStore = create<PosState>()(
       customerError: null,
       checkoutKey: null,
 
-      addProduct: (product) =>
+      addProduct: (product, modifiers = []) =>
         set((state) => {
-          // A tap adds the plain item; customised lines stay separate
+          // Lines with other add-ons stay separate
+          const sig = modifierKey(modifiers);
           const existing = state.lines.find(
-            (l) => l.productId === product.id && !l.modifiers?.length
+            (l) => l.productId === product.id && modifierKey(l.modifiers) === sig
           );
           if (existing) {
             return {
@@ -154,11 +156,11 @@ export const usePosStore = create<PosState>()(
             sku: product.sku,
             name: product.name,
             nameAlt: product.nameAlt,
-            unitPrice: product.price,
+            unitPrice: unitPriceWithModifiers(product.price, modifiers),
             taxRate: product.taxRate,
             taxInclusive: product.taxInclusive,
             qty: 1,
-            modifiers: [],
+            modifiers,
           };
           return { checkoutKey: null, lines: [...state.lines, line] };
         }),

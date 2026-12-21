@@ -63,6 +63,66 @@ export function modifiersForProduct(all: PosModifier[], target: ModifierTarget):
     .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
 }
 
+type Parents = { codes: Set<string>; groups: Set<string> };
+type ChildRule = Pick<PosModifier, "requiresCode" | "requiresGroup">;
+
+/** Codes and groups on the line, for the "only offered with" checks. */
+export function pickedParents(
+  rules: Iterable<Pick<PosModifier, "id" | "code" | "groupName">>,
+  pickedIds: { has(id: string): boolean }
+): Parents {
+  const out: Parents = { codes: new Set(), groups: new Set() };
+  for (const r of rules) {
+    if (!pickedIds.has(r.id)) continue;
+    out.codes.add(r.code);
+    out.groups.add(r.groupName);
+  }
+  return out;
+}
+
+export const hasParent = (r: ChildRule): boolean => !!(r.requiresGroup || r.requiresCode);
+
+/** Is this add-on offered now? "Meal drink" only once a meal is on the line. */
+export function parentPicked(r: ChildRule, picked: Parents): boolean {
+  if (r.requiresGroup) return picked.groups.has(r.requiresGroup);
+  return !r.requiresCode || picked.codes.has(r.requiresCode);
+}
+
+/**
+ * Add the default choices to `chosen` (id → qty). With `before`, only for add-ons that have just
+ * become available, so a default the cashier took off does not come back.
+ */
+export function withDefaults(
+  options: PosModifier[],
+  chosen: Record<string, number>,
+  before?: Record<string, number>
+): Record<string, number> {
+  const out = { ...chosen };
+  const ids = (q: Record<string, number>) => new Set(Object.keys(q).filter((id) => q[id]! > 0));
+  const wasOpen = before && pickedParents(options, ids(before));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const o of options) {
+      if (!o.isDefault || out[o.id]) continue;
+      if (wasOpen && parentPicked(o, wasOpen)) continue;
+      if (!parentPicked(o, pickedParents(options, ids(out)))) continue;
+      if (o.exclusive && options.some((x) => x.groupName === o.groupName && out[x.id])) continue;
+      out[o.id] = 1;
+      changed = true;
+    }
+  }
+  return out;
+}
+
+/** The default choices of an item, ready for a bill line. */
+export function defaultModifiers(all: PosModifier[], target: ModifierTarget): LineModifier[] {
+  const options = modifiersForProduct(all, target);
+  const chosen = withDefaults(options, {});
+  return options
+    .filter((o) => chosen[o.id])
+    .map((o) => ({ id: o.id, code: o.code, name: o.name, price: o.price, qty: chosen[o.id]! }));
+}
+
 /**
  * Required choice groups still missing on a line, e.g. ["Chips", "Chicken or beef"].
  * A group counts only when it applies to the item and its parent (requiresCode) is picked:
@@ -75,11 +135,11 @@ export function missingRequiredGroups(
 ): string[] {
   const rules = [...catalog].filter((r) => r.isActive && modifierAppliesTo(r, target));
   const pickedIds = new Set((chosen ?? []).filter((c) => c.qty > 0).map((c) => c.id));
-  const pickedCodes = new Set(rules.filter((r) => pickedIds.has(r.id)).map((r) => r.code));
+  const picked = pickedParents(rules, pickedIds);
   const needed = new Map<string, boolean>(); // group → satisfied
   for (const r of rules) {
     if (!r.required) continue;
-    if (r.requiresCode && !pickedCodes.has(r.requiresCode)) continue;
+    if (!parentPicked(r, picked)) continue;
     needed.set(r.groupName, (needed.get(r.groupName) ?? false) || pickedIds.has(r.id));
   }
   for (const r of rules) {
@@ -88,9 +148,14 @@ export function missingRequiredGroups(
   return [...needed].filter(([, ok]) => !ok).map(([g]) => g);
 }
 
-/** Does tapping this item need a choice first (a required group with no parent)? */
+/**
+ * Does tapping this item open the popup? Yes when one of its groups asks with a popup, or when a
+ * must-choose group has no default (the bill cannot be saved without a choice).
+ */
 export function needsChoiceOnAdd(all: PosModifier[], target: ModifierTarget): boolean {
-  return modifiersForProduct(all, target).some((m) => m.required && !m.requiresCode);
+  const options = modifiersForProduct(all, target);
+  if (options.some((m) => m.askPopup && !hasParent(m))) return true;
+  return missingRequiredGroups(target, defaultModifiers(all, target), options).length > 0;
 }
 
 /** Read an OrderItem.modifiers JSON snapshot defensively. */
@@ -128,6 +193,7 @@ export type ModifierRule = Pick<
   | "maxQty"
   | "exclusive"
   | "requiresCode"
+  | "requiresGroup"
   | "isActive"
 >;
 
@@ -166,12 +232,12 @@ export function resolveLineModifiers(
     picked.push({ rule, qty });
   }
 
-  const codes = new Set(picked.map((p) => p.rule.code));
+  const parents = pickedParents(picked.map((p) => p.rule), qtyById);
   const exclusiveGroups = new Map<string, number>();
   for (const { rule, qty } of picked) {
-    if (rule.requiresCode && !codes.has(rule.requiresCode)) {
-      const parent = [...catalog.values()].find((m) => m.code === rule.requiresCode);
-      return { ok: false, error: `${rule.name} needs ${parent?.name ?? rule.requiresCode}` };
+    if (!parentPicked(rule, parents)) {
+      const parent = rule.requiresGroup ? null : [...catalog.values()].find((m) => m.code === rule.requiresCode);
+      return { ok: false, error: `${rule.name} needs ${rule.requiresGroup ?? parent?.name ?? rule.requiresCode}` };
     }
     if (rule.exclusive) {
       const n = (exclusiveGroups.get(rule.groupName) || 0) + qty;
