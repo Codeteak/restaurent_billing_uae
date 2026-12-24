@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useState, useSyncExternalStore, useTransition } from "react";
 import type { PaperWidth, PrintMode, ShopSettingsDTO } from "@/lib/types";
 import {
   connectBluetoothPrinter,
@@ -38,6 +38,10 @@ import {
 import { toast } from "sonner";
 import { Bluetooth, Cable, Printer, Wifi } from "lucide-react";
 
+const noSubscribe = () => () => {};
+/** false while the server renders and while the page hydrates, true afterwards. */
+const useInBrowser = () => useSyncExternalStore(noSubscribe, () => true, () => false);
+
 export function PrinterStatusChip({
   settings,
   onSettingsChange,
@@ -46,6 +50,10 @@ export function PrinterStatusChip({
   onSettingsChange: (s: ShopSettingsDTO) => void;
 }) {
   const caps = getPrintCapabilities();
+  // The server cannot see Bluetooth/USB or this device's saved printer, so anything
+  // that depends on them is drawn only once the page is running in the browser —
+  // otherwise React reports a hydration mismatch and redraws the whole page.
+  const inBrowser = useInBrowser();
   const [effective, setEffective] = useState(() => mergePrintSettings(settings));
   const [ble, setBle] = useState(getBluetoothStatus());
   const [usb, setUsb] = useState(getUsbStatus());
@@ -314,7 +322,7 @@ export function PrinterStatusChip({
             variant="outline"
             className="h-10 sm:h-11 gap-1.5 px-2.5 sm:px-3"
             aria-label="Printer settings"
-            title={modeHint}
+            title={inBrowser ? modeHint : "Printer settings"}
           >
             <Printer className="size-4" />
             <span className="hidden xl:inline text-sm">Printer</span>
@@ -354,7 +362,7 @@ export function PrinterStatusChip({
       </Dialog>
 
       {/* Wide screens: keep the one-tap connect button in the header */}
-      <div className="hidden min-[1280px]:flex items-center">{connectActions}</div>
+      <div className="hidden min-[1280px]:flex items-center">{inBrowser && connectActions}</div>
     </div>
   );
 }
