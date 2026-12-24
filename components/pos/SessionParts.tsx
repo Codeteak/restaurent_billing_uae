@@ -1,5 +1,6 @@
 "use client";
 
+import { toFils } from "@/lib/tax/vat";
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
@@ -168,7 +169,7 @@ export function StartSessionDialog({
                 min={0}
                 step="0.01"
                 className="h-12 text-lg"
-                placeholder="0.00"
+                placeholder="Type the amount"
                 autoFocus
                 value={cash}
                 onChange={(e) => setCash(e.target.value)}
@@ -295,6 +296,10 @@ export function CloseSessionDialog({
   const [note, setNote] = useState("");
   const [move, setMove] = useState<"IN" | "OUT" | null>(null);
   const [moves, setMoves] = useState<ShiftReportData["movements"] | null>(null);
+  /** Every count typed in this closing, from the server; and whether one must be chosen. */
+  const [counts, setCounts] = useState<number[]>([]);
+  const [mustChoose, setMustChoose] = useState(false);
+  const [chosen, setChosen] = useState<number | null>(null);
   const [pending, start] = useTransition();
 
   // What is already entered in this session (again after each new entry)
@@ -324,7 +329,17 @@ export function CloseSessionDialog({
     setCash("");
     setNote("");
     setMoves(null);
+    setCounts([]);
+    setMustChoose(false);
+    setChosen(null);
     onOpenChange(false);
+  };
+
+  const countAgain = () => {
+    setCash("");
+    setMustChoose(false);
+    setChosen(null);
+    setStep("recount");
   };
 
   const submit = () =>
@@ -338,15 +353,31 @@ export function CloseSessionDialog({
         toast.error("Write why the cash is different");
         return;
       }
+      if (step === "reason" && mustChoose && chosen === null) {
+        toast.error("Tap the amount that is in the drawer");
+        return;
+      }
       let res: Awaited<ReturnType<typeof closeShiftAction>>;
       try {
-        res = await closeShiftAction({ countedCash: n, note: note || null, acceptDifference: step === "reason" });
+        res = await closeShiftAction({
+          countedCash: step === "reason" && mustChoose && chosen !== null ? chosen : n,
+          note: note || null,
+          acceptDifference: step === "reason",
+          confirmCount: step === "reason" && mustChoose && chosen !== null,
+        });
       } catch {
         toast.error("Connection problem. Check the Session page to see if it closed.");
         return;
       }
       if (!res.ok) {
+        if ("confirm" in res && res.confirm) {
+          setCounts(res.counts);
+          setMustChoose(true);
+          setChosen(null);
+          return;
+        }
         if ("mismatch" in res && res.mismatch) {
+          setCounts(res.counts);
           if (step === "recount") setStep("reason");
           else {
             setStep("recount");
@@ -427,27 +458,57 @@ export function CloseSessionDialog({
                     ? "Count ALL the notes and coins, with the money from the start of the day. Do not add card money."
                     : step === "recount"
                       ? "Count every note and coin again. If someone took cash out, enter it below first."
-                      : "Write why it is different, then close. The owner will see both counts and your reason."}
+                      : "Write why it is different, then close. The owner will see your counts and your reason."}
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-3">
                 {step === "reason" ? (
-                  <div className="flex items-center justify-between rounded-md border p-3 text-sm">
-                    <span>
-                      You counted <b className="tabular-nums">{formatCurrency(parseAed(cash))}</b>
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="h-10"
-                      disabled={pending}
-                      onClick={() => {
-                        setCash("");
-                        setStep("recount");
-                      }}
-                    >
-                      Count again
-                    </Button>
+                  <div className="space-y-2">
+                    <div className="rounded-md border p-3 text-sm space-y-1">
+                      {counts.length > 1 && (
+                        <div className="text-muted-foreground">
+                          Your counts:{" "}
+                          {counts.map((c, i) => (
+                            <b key={i} className="tabular-nums text-foreground">
+                              {i ? " · " : ""}
+                              {formatCurrency(c)}
+                            </b>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <span>
+                          Last count <b className="text-lg tabular-nums">{formatCurrency(parseAed(cash))}</b>
+                        </span>
+                        <Button type="button" variant="outline" className="h-10" disabled={pending} onClick={countAgain}>
+                          Count again
+                        </Button>
+                      </div>
+                    </div>
+                    {mustChoose && (
+                      <div className="rounded-md border-2 border-amber-500 bg-amber-50 p-3 text-sm space-y-2" role="alert">
+                        <p className="font-semibold text-amber-900">
+                          {[...new Set(counts.map((c) => toFils(c)))].length > 1
+                            ? "Your counts are different. Which amount is in the drawer?"
+                            : "You entered 0. Is the drawer really empty?"}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[...new Map(counts.map((c) => [toFils(c), c])).values()].map((c) => (
+                            <Button
+                              key={c}
+                              type="button"
+                              variant={chosen === c ? "default" : "outline"}
+                              aria-pressed={chosen === c}
+                              className="h-12 text-base tabular-nums"
+                              disabled={pending}
+                              onClick={() => setChosen(c)}
+                            >
+                              {toFils(c) === 0 ? "0.00 (empty)" : formatCurrency(c)}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -462,7 +523,7 @@ export function CloseSessionDialog({
                       min={0}
                       step="0.01"
                       className="h-12 text-lg"
-                      placeholder="0.00"
+                      placeholder="Type the amount"
                       autoFocus
                       value={cash}
                       onChange={(e) => setCash(e.target.value)}

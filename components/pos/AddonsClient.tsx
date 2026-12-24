@@ -327,6 +327,8 @@ function GroupEditor({
   const [ids, setIds] = useState<string[]>(() => all.filter(inGroup).map((m) => m.id));
   const [defaults, setDefaults] = useState<string[]>(() => all.filter((m) => inGroup(m) && m.isDefault).map((m) => m.id));
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** Add-ons about to leave the group: shown and confirmed before saving. */
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [pending, start] = useTransition();
   /** The main group: add-ons leave it by joining another group. */
   const isBase = initial?.name === "Add-ons";
@@ -342,12 +344,16 @@ function GroupEditor({
     [all, initial]
   );
 
+  const leaving = all.filter((m) => inGroup(m) && !ids.includes(m.id));
+
   const toggleIn = (id: string) => {
+    setConfirmLeave(false);
     if (ids.includes(id)) setDefaults((d) => d.filter((x) => x !== id));
     setIds((v) => (v.includes(id) ? v.filter((x) => x !== id) : [...v, id]));
   };
 
-  const save = () =>
+  const save = () => {
+    if (leaving.length && !confirmLeave) return void setConfirmLeave(true);
     start(async () => {
       try {
         const res = await upsertModifierGroupAction({
@@ -368,6 +374,7 @@ function GroupEditor({
         toast.error("Connection problem — not saved");
       }
     });
+  };
 
   const remove = () =>
     start(async () => {
@@ -425,10 +432,11 @@ function GroupEditor({
               const def = defaults.includes(m.id);
               return (
                 <li key={m.id} className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/50">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
                     <input
+                      aria-label={`${on ? "In this group" : "Not in this group"}: ${m.name}`}
                       type="checkbox"
-                      className="size-4 shrink-0"
+                      className="size-5 shrink-0 cursor-pointer"
                       checked={on}
                       disabled={isBase && inGroup(m)}
                       onChange={() => toggleIn(m.id)}
@@ -439,8 +447,9 @@ function GroupEditor({
                         {!m.isActive && <span className="text-muted-foreground"> (off)</span>}
                       </span>
                       {!inGroup(m) && <span className="block text-[11px] text-muted-foreground">now in {m.groupName}</span>}
+                      {inGroup(m) && !on && <span className="block text-[11px] font-medium text-red-700">will leave this group</span>}
                     </span>
-                  </label>
+                  </div>
                   {on && (
                     <button
                       type="button"
@@ -462,6 +471,18 @@ function GroupEditor({
           )}
         </fieldset>
       </div>
+
+      {confirmLeave && leaving.length > 0 && (
+        <div className="rounded-md border-2 border-red-300 bg-red-50 p-3 text-sm" role="alert">
+          <p className="font-semibold text-red-800">
+            {leaving.length === all.filter(inGroup).length
+              ? `All add-ons will be taken out of ${initial?.name}. Staff will no longer be asked this.`
+              : `${leaving.length} add-on${leaving.length === 1 ? "" : "s"} will be taken out of ${initial?.name}:`}
+          </p>
+          <p className="mt-1 text-red-800">{leaving.map((m) => m.name).join(", ")}</p>
+          <p className="mt-1 text-xs text-red-700">Press Save again to do this, or tick them again to keep them.</p>
+        </div>
+      )}
 
       <DialogFooter className="gap-2 sm:justify-between">
         {initial && !isBase ? (
@@ -498,7 +519,7 @@ function GroupEditor({
             Cancel
           </Button>
           <Button className="h-11 min-w-24" disabled={pending || !name.trim()} onClick={save}>
-            {pending && !confirmDelete ? "Saving…" : initial ? "Save" : "Add group"}
+            {pending && !confirmDelete ? "Saving…" : confirmLeave ? "Yes, save" : initial ? "Save" : "Add group"}
           </Button>
         </div>
       </DialogFooter>

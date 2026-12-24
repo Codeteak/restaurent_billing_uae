@@ -159,7 +159,11 @@ describe("sessions and the cash drawer", () => {
     expect(await shifts.closeShiftAction({ countedCash: 280 })).toMatchObject({ ok: false, mismatch: true });
     const noReason = await shifts.closeShiftAction({ countedCash: 280, acceptDifference: true });
     expect(noReason).toMatchObject({ ok: false, error: "Write why the cash is different" });
-    const r = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice", acceptDifference: true });
+    // 270 then 280: two different counts, so staff must say which one is in the drawer
+    const pick = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice", acceptDifference: true });
+    expect(pick).toMatchObject({ ok: false, confirm: true, counts: [270, 280] });
+    expect(JSON.stringify(pick)).not.toMatch(/285/); // still never says what was expected
+    const r = await shifts.closeShiftAction({ countedCash: 280, note: "Counted twice", acceptDifference: true, confirmCount: true });
     if (!r.ok) throw new Error(r.error);
     expect(r.report.earlierCounts).toEqual([270]);
     expect(r.report).toMatchObject({ status: "CLOSED", countedCash: 280, variance: -5 });
@@ -354,5 +358,56 @@ describe("sessions and the cash drawer", () => {
     const after = await prisma.dailySalesSummary.findUnique({ where: { dateKey: key } });
     expect((before?.totalOrders ?? 0) - (after?.totalOrders ?? 0)).toBe(1);
     expect((before?.grossSalesFils ?? 0) - (after?.grossSalesFils ?? 0)).toBe(1000);
+  });
+
+  describe("a count typed by mistake cannot close the session (22 Dec: 1,223 twice, then 0)", () => {
+    const open = async () => {
+      as(admin);
+      await prisma.shift.updateMany({ where: { status: "OPEN" }, data: { status: "CLOSED", closedAt: new Date() } });
+      const r = await shifts.openShiftAction({ openingCash: 300 });
+      if (!r.ok) throw new Error(r.error);
+      return r.shiftId;
+    };
+    const close = (countedCash: number, more: Record<string, unknown> = {}) => shifts.closeShiftAction({ countedCash, ...more });
+    const why = { note: "15 dhs excess", acceptDifference: true };
+
+    it("0 after 1,223 twice is not saved without a choice; choosing 1,223 closes with 1,223", async () => {
+      const id = await open();
+      expect(await close(1223)).toMatchObject({ ok: false, mismatch: true, counts: [1223] });
+      expect(await close(1223)).toMatchObject({ ok: false, mismatch: true, counts: [1223, 1223] });
+      // "Count again", then 0 typed
+      expect(await close(0)).toMatchObject({ ok: false, mismatch: true, counts: [1223, 1223, 0] });
+      const ask = await close(0, why);
+      expect(ask).toMatchObject({ ok: false, confirm: true, counts: [1223, 1223, 0] });
+      expect(await prisma.shift.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "OPEN", countedCash: null });
+      const r = await close(1223, { ...why, confirmCount: true });
+      if (!r.ok) throw new Error(r.error);
+      expect(r.report).toMatchObject({ countedCash: 1223, variance: 923 });
+      expect(Number((await prisma.shift.findUniqueOrThrow({ where: { id } })).countedCash)).toBe(1223);
+    });
+
+    it("0 while cash is expected needs a yes, even when both counts were 0", async () => {
+      const id = await open();
+      await close(0);
+      await close(0);
+      expect(await close(0, why)).toMatchObject({ ok: false, confirm: true, counts: [0, 0] });
+      const r = await close(0, { ...why, confirmCount: true });
+      if (!r.ok) throw new Error(r.error);
+      expect(Number((await prisma.shift.findUniqueOrThrow({ where: { id } })).countedCash)).toBe(0);
+    });
+
+    it("the same count twice still closes straight away; a count that matches is never asked about", async () => {
+      await open();
+      await close(310.5);
+      await close(311); // within 1 AED: the same count
+      const r = await close(311, why);
+      if (!r.ok) throw new Error(r.error);
+      expect(r.report).toMatchObject({ countedCash: 311, variance: 11 });
+      await open();
+      await close(1000);
+      const ok = await close(300); // the drawer is right after all
+      if (!ok.ok) throw new Error(ok.error);
+      expect(ok.report.variance).toBe(0);
+    });
   });
 });

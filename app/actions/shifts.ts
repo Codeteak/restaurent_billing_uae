@@ -42,7 +42,12 @@ const closeSchema = z.object({
   note: z.string().max(300).optional().nullable(),
   /** Counted again, still different: close anyway (needs a reason in the note). */
   acceptDifference: z.boolean().optional(),
+  /** Staff confirmed this count although it is far from their other counts (or 0). */
+  confirmCount: z.boolean().optional(),
 });
+
+/** Counts within 1 AED of each other are the same count. */
+const sameCount = (a: number, b: number) => Math.abs(toFils(a) - toFils(b)) <= 100;
 
 /**
  * Counts that did not match, kept as log rows of the session (no expected amount is ever
@@ -237,7 +242,8 @@ export async function closeShiftAction(input: unknown) {
         if (!id) throw new Error("SHIFT:No session is open");
         const before = (await loadReport(tx, id, { live: true }))!;
         const logged = await earlierCounts(tx, id);
-        const different = toFils(parsed.data.countedCash) !== toFils(before.cash.expected);
+        const counted = parsed.data.countedCash;
+        const different = toFils(counted) !== toFils(before.cash.expected);
         if (different) {
           // First count is always checked again; only "it is different", never by how much
           if (!parsed.data.acceptDifference || logged.length === 0) {
@@ -248,12 +254,16 @@ export async function closeShiftAction(input: unknown) {
                 entityType: COUNT_ENTITY,
                 entityId: id,
                 createdAt: now,
-                afterJson: { countOnly: true, countedCash: parsed.data.countedCash.toFixed(2), businessDate: before.businessDate },
+                afterJson: { countOnly: true, countedCash: counted.toFixed(2), businessDate: before.businessDate },
               },
             });
-            return null;
+            return { check: "mismatch" as const, counts: [...logged, counted] };
           }
           if ((note ?? "").length < 3) throw new Error("SHIFT:Write why the cash is different");
+          // A count far from the other counts (0 after 1,223 twice), or 0 while cash is expected,
+          // is a typing slip more often than the real drawer: ask before it becomes final
+          const odd = logged.some((c) => !sameCount(c, counted)) || (toFils(counted) === 0 && toFils(before.cash.expected) > 0);
+          if (odd && !parsed.data.confirmCount) return { check: "confirm" as const, counts: logged };
         }
         await tx.shift.update({
           where: { id },
@@ -304,8 +314,15 @@ export async function closeShiftAction(input: unknown) {
       },
       { timeout: 20_000 }
     );
-    if (!result) {
-      return { ok: false as const, error: "The cash does not match. Count all the cash again.", mismatch: true as const };
+    if ("check" in result) {
+      return result.check === "mismatch"
+        ? { ok: false as const, error: "The cash does not match. Count all the cash again.", mismatch: true as const, counts: result.counts }
+        : {
+            ok: false as const,
+            error: "Your counts are different. Choose the amount that is in the drawer.",
+            confirm: true as const,
+            counts: result.counts,
+          };
     }
     return { ok: true as const, report: result };
   } catch (e) {
