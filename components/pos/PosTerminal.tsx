@@ -936,7 +936,7 @@ export function PosTerminal() {
                 Array.from({ length: 5 }).map((_, i) => (
                   <div
                     key={i}
-                    className="h-8 w-20 shrink-0 rounded-md bg-muted animate-pulse"
+                    className="h-10 w-20 shrink-0 rounded-md bg-muted animate-pulse xl:h-8"
                     aria-hidden
                   />
                 ))
@@ -946,7 +946,7 @@ export function PosTerminal() {
                     key={c}
                     type="button"
                     variant={category === c ? "default" : "outline"}
-                    className="h-8 shrink-0 text-xs px-2.5"
+                    className="h-10 shrink-0 px-3.5 text-sm xl:h-8 xl:px-2.5 xl:text-xs"
                     onClick={() => setCategory(c)}
                   >
                     {c}
@@ -964,7 +964,7 @@ export function PosTerminal() {
         <div className="flex-1 min-h-0 overflow-auto p-2 pb-[calc(7.25rem+env(safe-area-inset-bottom))] lg:pb-14 xl:pb-2">
           {showGridSkeleton ? (
             <div
-              className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5 gap-1.5 animate-pulse"
+              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2 xl:gap-1.5 animate-pulse"
               role="status"
               aria-busy="true"
               aria-label={categoryPending ? `Loading ${category}` : "Loading products"}
@@ -972,40 +972,40 @@ export function PosTerminal() {
               {Array.from({ length: 18 }).map((_, i) => (
                 <div
                   key={i}
-                  className="min-h-[58px] rounded-md border border-slate-200 bg-muted/50"
+                  className="min-h-[92px] sm:min-h-[104px] xl:min-h-[58px] rounded-lg xl:rounded-md border border-slate-200 bg-muted/50"
                   aria-hidden
                 />
               ))}
             </div>
           ) : (
             <>
-          <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-4 2xl:grid-cols-5 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2 xl:gap-1.5">
             {visible.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => addToBill(p)}
                 className={cn(
-                  "text-left rounded-md border border-slate-200 bg-white px-2 py-2",
+                  "text-left rounded-lg xl:rounded-md border border-slate-200 bg-white px-3 py-3 xl:px-2 xl:py-2 shadow-sm xl:shadow-none",
                   "hover:border-emerald-600 hover:bg-emerald-50/60 active:scale-[0.98] transition-colors",
-                  "flex flex-col justify-between gap-1 min-h-[58px]"
+                  "flex flex-col justify-between gap-2 xl:gap-1 min-h-[92px] sm:min-h-[104px] xl:min-h-[58px]"
                 )}
               >
                 <div className="min-w-0">
-                  <div className="font-medium leading-snug line-clamp-2 text-xs sm:text-sm">
+                  <div className="font-semibold xl:font-medium leading-snug line-clamp-2 text-[15px] sm:text-base xl:text-sm">
                     {p.name}
                   </div>
                   {p.nameAlt ? (
                     <div
                       dir="rtl"
                       lang="ar"
-                      className="text-[10px] sm:text-[11px] text-muted-foreground leading-snug line-clamp-1 mt-0.5"
+                      className="text-xs sm:text-[13px] xl:text-[11px] text-muted-foreground leading-snug line-clamp-1 mt-0.5"
                     >
                       {p.nameAlt}
                     </div>
                   ) : null}
                 </div>
-                <div className="font-semibold text-emerald-800 text-xs sm:text-sm tabular-nums">
+                <div className="font-bold xl:font-semibold text-emerald-800 text-[15px] sm:text-base xl:text-sm tabular-nums">
                   {formatCurrency(p.price)}
                   {!p.taxInclusive && p.taxRate > 0 && (
                     <span className="font-normal text-[10px] text-muted-foreground"> +VAT</span>
